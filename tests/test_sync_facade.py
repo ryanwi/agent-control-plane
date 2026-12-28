@@ -482,7 +482,7 @@ def test_control_plane_facade_run_failing_precondition_aborts_before_execution(t
 
     assert executor_called is False
 
-    sessions = facade.observer.list_sessions(statuses=[SessionStatus.COMPLETED])
+    sessions = facade.observer.list_sessions(statuses=[SessionStatus.ABORTED])
     assert len(sessions) == 1
     sid = sessions[0].id
     events = facade.sessions.replay(sid)

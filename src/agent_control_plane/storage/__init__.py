@@ -1,5 +1,6 @@
 """Storage abstraction layer for the control plane."""
 
+from agent_control_plane.storage.errors import DuplicateSessionNameError
 from agent_control_plane.storage.protocols import (
     ApprovalRepository,
     AsyncApprovalRepository,
@@ -52,6 +53,7 @@ __all__ = [
     "AsyncTokenBudgetRepository",
     "AsyncUnitOfWork",
     "CommandRepository",
+    "DuplicateSessionNameError",
     "EventRepository",
     "ProposalRepository",
     "SessionRepository",

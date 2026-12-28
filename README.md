@@ -119,6 +119,16 @@ The same flow as a runnable script:
 uv run python examples/quickstart_sync.py
 ```
 
+`cp.run()` opens, activates, and closes a session around a block. If the block raises, the session is stored as `aborted` with the error:
+
+```python
+with cp.run(f"nightly-job:{run_id}") as run:
+    run.tag(tenant="acme")
+    ...  # do the work
+```
+
+Session names are unique and are not released when a session ends, so use a new name for each run. Reusing one raises `DuplicateSessionNameError`.
+
 ACP-first continuous loop examples:
 
 ```bash

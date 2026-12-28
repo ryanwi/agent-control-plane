@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent_control_plane._projections import (
@@ -20,6 +22,7 @@ from agent_control_plane._projections import (
     plan_progress_from_events,
 )
 from agent_control_plane._scorecard import ScorecardAcc, accumulate_scorecard_event, finalize_scorecard, normalize_utc
+from agent_control_plane._session_end import abort_details_from_payload, replace_unserializable, session_end_fields
 from agent_control_plane.engine.policy_engine import PolicyEngine
 from agent_control_plane.engine.precondition_verifier import PreconditionVerifier, precondition_failure_payload
 from agent_control_plane.engine.router import RoutingDecision
@@ -72,6 +75,8 @@ from agent_control_plane.types.proposals import ActionProposal
 from agent_control_plane.types.query import Page, SessionHealth, StateChange, StateChangePage
 from agent_control_plane.types.run_handle import RunHandle
 from agent_control_plane.types.sessions import SessionState
+
+logger = logging.getLogger(__name__)
 
 CMD_OPEN_SESSION: Final[str] = "open_session"
 CMD_CLOSE_SESSION: Final[str] = "close_session"
@@ -223,14 +228,10 @@ class _SyncSessionLifecycle(_SyncPlaneBase):
             return SessionLifecycleResult(session=session)
 
     def complete_session(self, session_id: UUID) -> SessionLifecycleResult:
+        """Mark a session completed. A session that is already aborted stays aborted."""
         with self.session_scope() as db:
             uow = self._uow_factory(db)
-            uow.session_repo.update_session(
-                session_id,
-                status=SessionStatus.COMPLETED,
-                active_cycle_id=None,
-                updated_at=datetime.now(UTC),
-            )
+            self._end_session(uow, session_id, None, None, None)
             uow.commit()
             session = uow.session_repo.get_session(session_id)
             if session is None:
@@ -259,6 +260,50 @@ class _SyncSessionLifecycle(_SyncPlaneBase):
             if session is None:
                 raise ValueError(f"Session not found after abort: {session_id}")
             return SessionLifecycleResult(session=session)
+
+    def _end_session(
+        self,
+        uow: SyncSqlAlchemyUnitOfWork,
+        session_id: UUID,
+        final_event_kind: EventKind | None,
+        payload: Mapping[str, Any] | None,
+        abort_details: str | None,
+    ) -> None:
+        """Write the final status and event into the caller's transaction."""
+        current = uow.session_repo.get_session_for_update(session_id)
+        uow.session_repo.update_session(
+            session_id, **session_end_fields(current.status, final_event_kind, abort_details)
+        )
+        if final_event_kind is not None:
+            uow.event_repo.append(
+                session_id=session_id,
+                event_kind=final_event_kind,
+                payload=dict(payload or {}),
+                state_bearing=True,
+            )
+
+    def _abort_run(self, session_id: UUID, exc: BaseException, tags: Mapping[str, Any], *, body_finished: bool) -> None:
+        """Record a run that raised or was interrupted, keeping the error even if a tag cannot be stored."""
+        try:
+            self._write_run_abort(session_id, exc, tags, body_finished=body_finished)
+        except StatementError:
+            storable = replace_unserializable(tags)
+            if storable is None:
+                raise
+            self._write_run_abort(session_id, exc, storable, body_finished=body_finished)
+
+    def _write_run_abort(
+        self, session_id: UUID, exc: BaseException, tags: Mapping[str, Any], *, body_finished: bool
+    ) -> None:
+        error = repr(exc)
+        with self.session_scope() as db:
+            uow = self._uow_factory(db)
+            if body_finished:
+                session = uow.session_repo.get_session_for_update(session_id)
+                if session.status == SessionStatus.COMPLETED:
+                    return  # interrupted after the successful close had already committed
+            self._end_session(uow, session_id, EventKind.SESSION_ABORTED, {"abort_reason": error, **tags}, error)
+            uow.commit()
 
     def kill(self, session_id: UUID, reason: str = "Kill switch triggered") -> KillResult:
         return self._trigger_kill(KillSwitchScope.SESSION_ABORT, session_id=session_id, reason=reason)
@@ -618,6 +663,7 @@ class SessionGateway(_SyncGatewayBase):
         execution_mode: ExecutionMode = ExecutionMode.DRY_RUN,
         command_id: IdempotencyKey | None = None,
     ) -> UUID:
+        """Create a session. Raises ``DuplicateSessionNameError`` if ``name`` was ever used before."""
         with self._cp.session_scope() as db:
             uow = self._cp.uow_factory(db)
             cached = self._cached(uow, command_id, CMD_OPEN_SESSION)
@@ -643,22 +689,25 @@ class SessionGateway(_SyncGatewayBase):
         payload: dict[str, Any] | None = None,
         command_id: IdempotencyKey | None = None,
     ) -> SessionLifecycleResult:
+        """End a session, writing ``final_event_kind`` (if given) in the same transaction.
+
+        The status is ``completed``, or ``aborted`` when ``final_event_kind`` is
+        ``SESSION_ABORTED``; the abort details then come from the payload's ``abort_reason``
+        or ``reason``. A session that is already aborted stays aborted.
+        """
         with self._cp.session_scope() as db:
             uow = self._cp.uow_factory(db)
             cached = self._cached(uow, command_id, CMD_CLOSE_SESSION)
             if cached is not None:
                 return SessionLifecycleResult.model_validate(cached)
-        appended = 0
-        if final_event_kind is not None:
-            self._cp.emit_event(session_id, final_event_kind, payload or {}, state_bearing=True)
-            appended = 1
-        result = self._cp.complete_session(session_id)
-        output = SessionLifecycleResult(session=result.session, events_appended=result.events_appended + appended)
-        with self._cp.session_scope() as db:
-            uow = self._cp.uow_factory(db)
-            self._record(uow, command_id, CMD_CLOSE_SESSION, output.model_dump(mode="json"), session_id=session_id)
+            self._cp._end_session(uow, session_id, final_event_kind, payload, abort_details_from_payload(payload))
+            session = uow.session_repo.get_session(session_id)
+            if session is None:
+                raise ValueError(f"Session not found after completion: {session_id}")
+            result = SessionLifecycleResult(session=session, events_appended=int(final_event_kind is not None))
+            self._record(uow, command_id, CMD_CLOSE_SESSION, result.model_dump(mode="json"), session_id=session_id)
             uow.commit()
-        return output
+            return result
 
     def abort_session(
         self,
@@ -1371,9 +1420,17 @@ class ControlPlaneFacade:
     ) -> Iterator[RunHandle]:
         """Open a tracked agent run and yield a handle for tagging.
 
+        ``name`` must be unique: session names are never released, so a second run with
+        the same name raises ``DuplicateSessionNameError`` before the body executes. For
+        recurring jobs, include something distinct per run, such as a timestamp or run ID.
+
         Opens a session, activates it, and closes it on exit. Tags accumulated
         via ``handle.tag()`` are written into the session's close payload.
-        On exception: closes the session with SESSION_ABORTED and re-raises.
+        On any exception, including cancellation and interrupts: aborts the session (status
+        ``aborted``, reason ``system_error``, the error in ``abort_details``), writes a
+        ``SESSION_ABORTED`` event carrying the error and tags, and re-raises. A tag that
+        cannot be stored as JSON is recorded as its repr. A session killed during the run
+        stays aborted with its kill reason, even if the body then exits normally.
 
         If ``preconditions`` are supplied, they are verified after the kill-switch
         check (``activate_session``) and before the body executes. A failing
@@ -1388,6 +1445,7 @@ class ControlPlaneFacade:
         )
         self._cp.activate_session(session_id)
         handle = RunHandle(session_id=session_id)
+        body_finished = False
         try:
             if preconditions:
                 prec_result = self._cp.verify_preconditions(
@@ -1400,15 +1458,18 @@ class ControlPlaneFacade:
                 if prec_result.status == PreconditionStatus.FAILED:
                     raise RuntimeError("precondition_failed")
             yield handle
+            body_finished = True
             self.sessions.close_session(
                 session_id,
                 final_event_kind=EventKind.EXECUTION_COMPLETED,
                 payload=handle._tags or None,
             )
-        except Exception as exc:
-            self.sessions.close_session(
-                session_id,
-                final_event_kind=EventKind.SESSION_ABORTED,
-                payload={"abort_reason": repr(exc), **handle._tags},
-            )
+        except BaseException as exc:
+            # BaseException: cancellation and interrupts must not leave the session active.
+            try:
+                self._cp._abort_run(session_id, exc, handle._tags, body_finished=body_finished)
+            except Exception:
+                if isinstance(exc, Exception):
+                    raise
+                logger.exception("Could not record interrupted run %s as aborted", session_id)
             raise

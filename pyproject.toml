@@ -89,6 +89,7 @@ max-public-methods = 21
 max-attributes = 12
 max-locals = 15
 max-returns = 6
+max-parents = 8  # SQLAlchemy's IntegrityError has 7 ancestors; DuplicateSessionNameError extends it
 
 [tool.pylint.messages_control]
 disable = [

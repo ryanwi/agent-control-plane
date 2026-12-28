@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, exists, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_control_plane.engine.budget_tracker import BudgetExhaustedError
@@ -23,6 +24,7 @@ from agent_control_plane.storage._mappers import (
     session_to_dto,
     ticket_to_dto,
 )
+from agent_control_plane.storage.errors import DuplicateSessionNameError, is_duplicate_session_name
 from agent_control_plane.types.agents import AgentMetadata, DelegationProposal
 from agent_control_plane.types.approvals import ApprovalTicket
 from agent_control_plane.types.enums import (
@@ -90,7 +92,12 @@ class AsyncSqlAlchemySessionRepo:
         sid = uuid4()
         cs = control_session_model(id=sid, **kwargs)
         self._session.add(cs)
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            if is_duplicate_session_name(exc):
+                raise DuplicateSessionNameError(cs.session_name, exc) from exc
+            raise
         return session_to_dto(cs)
 
     async def update_session(self, session_id: UUID, **fields: Any) -> None:

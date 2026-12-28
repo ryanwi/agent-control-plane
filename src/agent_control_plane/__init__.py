@@ -155,6 +155,7 @@ from agent_control_plane.storage import (
     AsyncSqlAlchemyUnitOfWork,
     AsyncUnitOfWork,
     CommandRepository,
+    DuplicateSessionNameError,
     EventRepository,
     ProposalRepository,
     SessionRepository,
@@ -446,6 +447,7 @@ __all__ = [
     "DelegationProposal",
     "DelegationRecord",
     "DictEventMapper",
+    "DuplicateSessionNameError",
     # Frames
     "EmitMetadata",
     "EventFrame",

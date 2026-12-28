@@ -44,22 +44,21 @@ an `import agent_control_plane`.
 
 ### 0.26.0 — steering history and max_steering_retries columns added
 
-New columns were added to the policy snapshot and session tracking tables. Existing deployments must migrate:
+Two columns were added, one each to `policy_snapshots` and `agent_runs`. Existing deployments must
+migrate, or opening a session fails with `column "steering_history" does not exist`. These steps
+start from the 0.25.0 schema; coming from an earlier version, apply the 0.24.0 and 0.25.0 sections
+below first.
 
 ```sql
 -- PostgreSQL
 ALTER TABLE policy_snapshots ADD COLUMN max_steering_retries INTEGER NOT NULL DEFAULT 3;
-ALTER TABLE agent_runs ADD COLUMN steering_history JSONB NOT NULL DEFAULT '{}';
-ALTER TABLE agent_runs ADD COLUMN killed_at TIMESTAMP WITH TIME ZONE;
-ALTER TABLE agent_runs ADD COLUMN started_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE agent_runs ADD COLUMN steering_history JSON NOT NULL DEFAULT '{}';
 ```
 
 ```sql
 -- SQLite
 ALTER TABLE policy_snapshots ADD COLUMN max_steering_retries INTEGER NOT NULL DEFAULT 3;
-ALTER TABLE agent_runs ADD COLUMN steering_history TEXT NOT NULL DEFAULT '{}';
-ALTER TABLE agent_runs ADD COLUMN killed_at DATETIME;
-ALTER TABLE agent_runs ADD COLUMN started_at DATETIME;
+ALTER TABLE agent_runs ADD COLUMN steering_history JSON NOT NULL DEFAULT '{}';
 ```
 
 For Alembic users, see the template in `docs/migrations/v0.25.0_to_v0.26.0_migration.py`.
@@ -307,6 +306,26 @@ key `cp.event_kind` and the ORM column name are unchanged — only the DTO attri
 filters, dashboards, or alerts targeting the old name.
 
 ## Behavior changes
+
+### 0.29.0 — session status agrees with how the session ended
+
+These cases now end with status `aborted`:
+
+| Case | Before | Reason and details now |
+|---|---|---|
+| `cp.run(...)` body raises, or its precondition fails | `completed` | `system_error`, the error |
+| `cp.run(...)` is cancelled or interrupted | stayed `active` | `system_error`, the error |
+| `close_session(final_event_kind=SESSION_ABORTED)` | `completed` | `system_error`, the payload's `abort_reason` or `reason` |
+| A killed or aborted session is then closed, or its `run()` body exits normally | `completed` | unchanged from the original abort |
+
+Update any query, dashboard, or alert that finds failed runs by looking for `completed` sessions
+with a `session_aborted` event. Existing rows are not changed.
+
+### 0.29.0 — reusing a session name raises `DuplicateSessionNameError`
+
+Session names have always been unique, so `cp.run("nightly-job")` works once per database. The
+error now names the duplicate. It subclasses SQLAlchemy's `IntegrityError`, so existing handlers
+still match. Use a distinct name per run, e.g. `cp.run(f"nightly-job:{datetime.now(UTC).isoformat()}")`.
 
 ### 0.17.1 — session-state integrity is validated on resume/activate
 

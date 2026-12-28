@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Session status now agrees with how the session ended** *(behavior change)* — see
+  [Upgrading](docs/compatibility.md#behavior-changes). Failed and interrupted `run()`
+  sessions, and `close_session(final_event_kind=SESSION_ABORTED)`, are stored as `aborted`.
+  Closing an already aborted session leaves it `aborted`. Queries that expect `completed`
+  in these cases need updating. Existing rows are not changed.
+
+### Added
+
+- **`DuplicateSessionNameError`** — opening a session, or calling `run()`, with a name that
+  already exists now raises an error that names the duplicate. Session names have always
+  been unique and are not released when a session ends; the docstrings now say so. The
+  error subclasses SQLAlchemy's `IntegrityError`, so existing handlers still match.
+
+### Fixed
+
+- **`run()` recorded failures as `completed`** — when the body raised or a precondition
+  failed, the sync and async `run()` stored status `completed` with no `abort_reason` or
+  `abort_details`. They now store `aborted`, `system_error`, and the error, in the same
+  transaction as the `session_aborted` event.
+
+- **Killed sessions could end as `completed`** — a session killed inside `run()`, or closed
+  after being killed, was overwritten to `completed`. It now stays `aborted` with its
+  `kill_switch` reason.
+
+- **Interrupted runs stayed `active`** — `run()` ignored `asyncio.CancelledError`,
+  `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`. These now abort the session too.
+
+- **A tag that JSON cannot store hid the run's own exception** — the caller got a
+  `StatementError` and the session stayed `active`. Such tags are now recorded as their
+  repr on the abort event, and the original exception is re-raised.
+
+- **Async `close_session()` and `abort_session()` ignored `command_id` on retry** — the
+  idempotency record was never committed, so a retried close wrote its final event twice.
+
+- **Sync `close_session()` is atomic** — the final event, status, and idempotency record are
+  now committed together, as in the async facade.
+
+- **Sync `get_session_for_update()` now locks the row** — on PostgreSQL, a kill concurrent
+  with a run ending could have its abort reason overwritten.
+
+- **0.25.0 → 0.26.0 migration failed on 0.25.0 databases** — the Alembic template and the
+  SQL in `docs/compatibility.md` also added columns from 0.24.0 and 0.25.0, and the
+  template's downgrade dropped them. Both now cover only `policy_snapshots.max_steering_retries`
+  and `agent_runs.steering_history`. The PostgreSQL SQL now uses `JSON`, matching the model.
+
 ## [0.28.0] - 2026-12-27
 
 ### Added
@@ -92,6 +139,12 @@
   and `downgrade` paths and use exact SQLAlchemy types from the mixins.
 
 ## [0.26.0] - 2026-06-12
+
+> **Database migration required.** This release adds `policy_snapshots.max_steering_retries`
+> and `agent_runs.steering_history`. Without them, opening a session fails with
+> `column "steering_history" does not exist`. Run the
+> [Alembic template](docs/migrations/v0.25.0_to_v0.26.0_migration.py) or the
+> [SQL in the upgrade guide](docs/compatibility.md#upgrading) before upgrading.
 
 ### Added
 

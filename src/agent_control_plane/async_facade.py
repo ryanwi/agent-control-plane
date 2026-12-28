@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     from agent_control_plane.engine.token_budget_tracker import TokenBudgetTracker
 from uuid import UUID
 
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from agent_control_plane._projections import (
@@ -23,6 +25,7 @@ from agent_control_plane._projections import (
     plan_progress_from_events,
 )
 from agent_control_plane._scorecard import ScorecardAcc, accumulate_scorecard_event, finalize_scorecard, normalize_utc
+from agent_control_plane._session_end import abort_details_from_payload, replace_unserializable, session_end_fields
 from agent_control_plane.engine.concurrency import CycleAlreadyActiveError
 from agent_control_plane.engine.state_integrity import (
     SessionStateIntegrityError,
@@ -84,6 +87,8 @@ from agent_control_plane.types.proposals import ActionProposal
 from agent_control_plane.types.query import Page, SessionHealth, StateChange, StateChangePage
 from agent_control_plane.types.run_handle import RunHandle
 from agent_control_plane.types.sessions import SessionState
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -211,6 +216,7 @@ class AsyncSessionGateway(_AsyncGatewayBase):
         execution_mode: ExecutionMode = ExecutionMode.DRY_RUN,
         command_id: IdempotencyKey | None = None,
     ) -> UUID:
+        """Create a session. Raises ``DuplicateSessionNameError`` if ``name`` was ever used before."""
         async with self._session_scope() as db:
             uow = self._uow_factory(db)
             cached = await self._cached(uow, command_id, CMD_OPEN_SESSION)
@@ -239,31 +245,26 @@ class AsyncSessionGateway(_AsyncGatewayBase):
         payload: dict[str, object] | None = None,
         command_id: IdempotencyKey | None = None,
     ) -> SessionLifecycleResult:
+        """End a session, writing ``final_event_kind`` (if given) in the same transaction.
+
+        The status is ``completed``, or ``aborted`` when ``final_event_kind`` is
+        ``SESSION_ABORTED``; the abort details then come from the payload's ``abort_reason``
+        or ``reason``. A session that is already aborted stays aborted.
+        """
         async with self._session_scope() as db:
             uow = self._uow_factory(db)
             cached = await self._cached(uow, command_id, CMD_CLOSE_SESSION)
             if cached is not None:
                 return SessionLifecycleResult.model_validate(cached)
-            appended = 0
-            if final_event_kind is not None:
-                await uow.event_repo.append(
-                    session_id=session_id,
-                    event_kind=final_event_kind,
-                    payload=dict(payload or {}),
-                    state_bearing=True,
-                )
-                appended = 1
-            await uow.session_repo.update_session(
-                session_id, status=SessionStatus.COMPLETED, active_cycle_id=None, updated_at=datetime.now(UTC)
-            )
-            await uow.commit()
+            await self._end_session(uow, session_id, final_event_kind, payload, abort_details_from_payload(payload))
             session = await uow.session_repo.get_session(session_id)
             if session is None:
                 raise ValueError(f"Session not found after completion: {session_id}")
-            result = SessionLifecycleResult(session=session, events_appended=appended)
+            result = SessionLifecycleResult(session=session, events_appended=int(final_event_kind is not None))
             await self._record(
                 uow, command_id, CMD_CLOSE_SESSION, result.model_dump(mode="json"), session_id=session_id
             )
+            await uow.commit()
             return result
 
     async def abort_session(
@@ -287,7 +288,6 @@ class AsyncSessionGateway(_AsyncGatewayBase):
                 active_cycle_id=None,
                 updated_at=datetime.now(UTC),
             )
-            await uow.commit()
             session = await uow.session_repo.get_session(session_id)
             if session is None:
                 raise ValueError(f"Session not found after abort: {session_id}")
@@ -295,7 +295,54 @@ class AsyncSessionGateway(_AsyncGatewayBase):
             await self._record(
                 uow, command_id, CMD_ABORT_SESSION, result.model_dump(mode="json"), session_id=session_id
             )
+            await uow.commit()
             return result
+
+    async def _end_session(
+        self,
+        uow: AsyncSqlAlchemyUnitOfWork,
+        session_id: UUID,
+        final_event_kind: EventKind | None,
+        payload: Mapping[str, Any] | None,
+        abort_details: str | None,
+    ) -> None:
+        """Write the final status and event into the caller's transaction."""
+        current = await uow.session_repo.get_session_for_update(session_id)
+        await uow.session_repo.update_session(
+            session_id, **session_end_fields(current.status, final_event_kind, abort_details)
+        )
+        if final_event_kind is not None:
+            await uow.event_repo.append(
+                session_id=session_id,
+                event_kind=final_event_kind,
+                payload=dict(payload or {}),
+                state_bearing=True,
+            )
+
+    async def _abort_run(
+        self, session_id: UUID, exc: BaseException, tags: Mapping[str, Any], *, body_finished: bool
+    ) -> None:
+        """Record a run that raised or was interrupted, keeping the error even if a tag cannot be stored."""
+        try:
+            await self._write_run_abort(session_id, exc, tags, body_finished=body_finished)
+        except StatementError:
+            storable = replace_unserializable(tags)
+            if storable is None:
+                raise
+            await self._write_run_abort(session_id, exc, storable, body_finished=body_finished)
+
+    async def _write_run_abort(
+        self, session_id: UUID, exc: BaseException, tags: Mapping[str, Any], *, body_finished: bool
+    ) -> None:
+        error = repr(exc)
+        async with self._session_scope() as db:
+            uow = self._uow_factory(db)
+            if body_finished:
+                session = await uow.session_repo.get_session_for_update(session_id)
+                if session.status == SessionStatus.COMPLETED:
+                    return  # interrupted after the successful close had already committed
+            await self._end_session(uow, session_id, EventKind.SESSION_ABORTED, {"abort_reason": error, **tags}, error)
+            await uow.commit()
 
     async def emit(
         self,
@@ -1304,9 +1351,17 @@ class AsyncControlPlaneFacade:
     ) -> AsyncIterator[RunHandle]:
         """Open a tracked agent run and yield a handle for tagging.
 
+        ``name`` must be unique: session names are never released, so a second run with
+        the same name raises ``DuplicateSessionNameError`` before the body executes. For
+        recurring jobs, include something distinct per run, such as a timestamp or run ID.
+
         Opens a session, activates it, and closes it on exit. Tags accumulated
         via ``handle.tag()`` are written into the session's close payload.
-        On exception: aborts the session with the error as the abort reason.
+        On any exception, including cancellation and interrupts: aborts the session (status
+        ``aborted``, reason ``system_error``, the error in ``abort_details``), writes a
+        ``SESSION_ABORTED`` event carrying the error and tags, and re-raises. A tag that
+        cannot be stored as JSON is recorded as its repr. A session killed during the run
+        stays aborted with its kill reason, even if the body then exits normally.
         """
         session_id = await self.sessions.open_session(
             name,
@@ -1316,19 +1371,26 @@ class AsyncControlPlaneFacade:
         )
         await self.lifecycle.activate_session(session_id)
         handle = RunHandle(session_id=session_id)
+        body_finished = False
         try:
             yield handle
+            body_finished = True
             await self.sessions.close_session(
                 session_id,
                 final_event_kind=EventKind.EXECUTION_COMPLETED,
                 payload=handle._tags or None,
             )
-        except Exception as exc:
-            await self.sessions.close_session(
-                session_id,
-                final_event_kind=EventKind.SESSION_ABORTED,
-                payload={"abort_reason": repr(exc), **handle._tags},
-            )
+        except BaseException as exc:
+            # BaseException: cancellation and interrupts must not leave the session active.
+            try:
+                # Shielded so that a repeated cancellation cannot interrupt the abort write.
+                await asyncio.shield(
+                    self.sessions._abort_run(session_id, exc, handle._tags, body_finished=body_finished)
+                )
+            except Exception:
+                if isinstance(exc, Exception):
+                    raise
+                logger.exception("Could not record interrupted run %s as aborted", session_id)
             raise
 
     async def create_policy(self, **fields: Any) -> UUID:
