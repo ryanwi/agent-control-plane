@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
 from agent_control_plane.types.enums import ApprovalDecisionType, EventKind
 from agent_control_plane.types.proposals import ActionProposal
@@ -85,8 +86,7 @@ def run_demo(db_path: Path) -> None:
         EventKind.EXECUTION_COMPLETED,
         {"proposal_id": str(created.id), "result": "ok"},
         state_bearing=True,
-        agent_id="asciinema-agent",
-        command_id="demo-emit-execution",
+        metadata=EmitMetadata(agent_id="asciinema-agent", command_id="demo-emit-execution"),
     )
     print(f"execution_event_seq={emit_seq}")
 

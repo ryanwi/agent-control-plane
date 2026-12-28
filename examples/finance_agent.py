@@ -86,7 +86,7 @@ async def main():
                 resource_id=res,
                 resource_type="finance",
                 decision=action,
-                reasoning=f"finance automation for {action.value}",
+                reasoning=f"finance automation for {action}",
                 weight=Decimal(str(weight)),
                 score=Decimal(str(score)),
             )
@@ -109,8 +109,7 @@ async def main():
                 risk_level=route.risk_level.value,
                 status=ProposalStatus.PENDING.value,
             )
-            uow._session.add(prop)
-            await uow._session.flush()
+            await uow.proposal_repo.create_proposal(prop)
 
             if route.tier == ActionTier.AUTO_APPROVE or action == "check_balance":
                 logger.info(f"  Result: AUTO-APPROVED ({route.tier})")

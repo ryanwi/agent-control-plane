@@ -78,7 +78,34 @@ make check
 
 ## Quickstart
 
-Use the runnable sync quickstart:
+Open a session with a budget, check and spend against it, record an event, and replay the audit trail:
+
+```python
+from decimal import Decimal
+
+from agent_control_plane import ControlPlaneFacade, DictEventMapper, EventKind
+
+cp = ControlPlaneFacade.from_database_url(
+    "sqlite:///./control_plane.db",
+    mapper=DictEventMapper({"job_started": EventKind.CYCLE_STARTED}),
+)
+cp.setup()  # creates the tables
+
+sid = cp.sessions.open_session("demo", max_cost=Decimal("50"), max_action_count=10)
+
+if cp.budget.check_budget(sid, cost=Decimal("12.50"), action_count=1):
+    # ... run the agent's action here ...
+    cp.budget.increment_budget(sid, cost=Decimal("12.50"), action_count=1)
+
+cp.sessions.emit_app(sid, "job_started", {"job_id": "demo-1"})
+cp.sessions.close_session(sid, payload={"result": "ok"})
+
+for event in cp.sessions.replay(sid):
+    print(event.seq, event.kind, event.payload)
+cp.close()
+```
+
+The same flow as a runnable script:
 
 ```bash
 uv run python examples/quickstart_sync.py
@@ -196,6 +223,8 @@ Notes:
 - Steering demo: [examples/steering_demo.py](examples/steering_demo.py)
 - Condition trees and evaluator plugins: [examples/condition_tree_evaluator_demo.py](examples/condition_tree_evaluator_demo.py)
 - Companion REST/dashboard starter: [examples/companion_gateway](examples/companion_gateway)
+
+Every script in `examples/` is run by `make examples` (part of `make check`), except the two SDK integrations that need a provider SDK and API key.
 
 ## License
 

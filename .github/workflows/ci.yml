@@ -116,6 +116,9 @@ jobs:
       - name: OpenAPI spec validation
         run: make openapi-check
 
+      - name: Run examples
+        run: python scripts/run_examples.py
+
       - name: Pre-commit hooks
         run: pre-commit run --all-files
 

@@ -63,7 +63,7 @@ async def demo_routing() -> None:
             score=Decimal("0.9"),
         )
         decision = await router.route(proposal)
-        print(f"  {action.value:20s} → tier={decision.tier.value}")
+        print(f"  {action:20s} → tier={decision.tier.value}")
 
         if decision.tier == ActionTier.STEER and decision.steering:
             print(f"    guidance: {decision.steering.guidance}")

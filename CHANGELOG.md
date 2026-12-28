@@ -50,6 +50,12 @@
 - **Duplicate names in `agent_control_plane.__all__`** — six names were listed twice; each
   is now listed once.
 
+- **Example and demo scripts run again** — 21 scripts in `examples/` and both demo
+  runners in `scripts/` had drifted from the current API (`EmitMetadata` on
+  `sessions.emit()`, proposal persistence through the repository, renamed tables) and
+  failed when run. All are updated, and `make examples` now runs every example instead
+  of one, so `make check` and CI catch future drift.
+
 ## [0.27.0] - 2026-06-14
 
 ### Added

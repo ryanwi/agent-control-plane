@@ -56,7 +56,7 @@ typecheck:
 	$(MYPY) src
 
 examples:
-	uv run python examples/tenant_budget_tracking.py >/dev/null
+	uv run python scripts/run_examples.py
 
 check: docs-drift openapi-check lint typecheck test examples
 

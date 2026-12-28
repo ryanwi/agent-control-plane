@@ -100,8 +100,7 @@ async def main():
                 risk_level=route.risk_level.value,
                 status=ProposalStatus.PENDING.value,
             )
-            uow._session.add(prop)
-            await uow._session.flush()
+            await uow.proposal_repo.create_proposal(prop)
 
             if route.tier == ActionTier.AUTO_APPROVE:
                 logger.info("  Result: AUTO-APPROVED")

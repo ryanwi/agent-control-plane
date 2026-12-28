@@ -148,8 +148,7 @@ class CloudOpsAgent:
             risk_level=route.risk_level.value,
             status=ProposalStatus.PENDING.value,
         )
-        self.uow._session.add(action)
-        await self.uow._session.flush()
+        await self.uow.proposal_repo.create_proposal(action)
 
         # 4. Handle Approvals
         is_approved = False
@@ -212,8 +211,7 @@ class CloudOpsAgent:
                 metadata=EventMetadata(agent_id=self.agent_id),
             )
 
-            action.status = ProposalStatus.EXECUTED.value
-            await self.uow._session.flush()
+            await self.uow.proposal_repo.update_status(action.id, ProposalStatus.EXECUTED)
             logger.info(f"SUCCESS: Executed {action.decision} on {action.resource_id}")
         finally:
             await self.guard.release_cycle(self.session.id)

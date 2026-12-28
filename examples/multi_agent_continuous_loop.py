@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from time import sleep
 
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
 from agent_control_plane.types.enums import ApprovalDecisionType, EventKind
 from agent_control_plane.types.proposals import ActionProposal
@@ -82,15 +83,14 @@ def main() -> None:
                 EventKind.APPROVAL_GRANTED,
                 {"case_id": case_id, "cycle": cycle_no, "reviewer": "reviewer-agent"},
                 state_bearing=True,
-                command_id=f"multi-cycle-{cycle_no}-emit-granted",
+                metadata=EmitMetadata(command_id=f"multi-cycle-{cycle_no}-emit-granted"),
             )
             cp.sessions.emit(
                 session_id,
                 EventKind.EXECUTION_COMPLETED,
                 {"case_id": case_id, "cycle": cycle_no, "result": "status sent"},
                 state_bearing=True,
-                agent_id="planner-agent",
-                command_id=f"multi-cycle-{cycle_no}-emit-executed",
+                metadata=EmitMetadata(agent_id="planner-agent", command_id=f"multi-cycle-{cycle_no}-emit-executed"),
             )
             print(f"cycle={cycle_no} case={case_id} approved")
         else:
@@ -104,8 +104,7 @@ def main() -> None:
                 EventKind.APPROVAL_DENIED,
                 {"case_id": case_id, "cycle": cycle_no, "reviewer": "reviewer-agent"},
                 state_bearing=True,
-                agent_id="reviewer-agent",
-                command_id=f"multi-cycle-{cycle_no}-emit-denied",
+                metadata=EmitMetadata(agent_id="reviewer-agent", command_id=f"multi-cycle-{cycle_no}-emit-denied"),
             )
             print(f"cycle={cycle_no} case={case_id} denied")
 

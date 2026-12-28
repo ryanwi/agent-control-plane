@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from uuid import UUID
 
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade
 from agent_control_plane.types.enums import ApprovalDecisionType, EventKind
 from agent_control_plane.types.proposals import ActionProposal
@@ -52,15 +53,14 @@ def apply_governance_decision(
             EventKind.APPROVAL_GRANTED,
             {"case_id": proposal.resource_id, "decision": decision.value, "provider": provider},
             state_bearing=True,
-            command_id=f"{command_prefix}-emit-granted",
+            metadata=EmitMetadata(command_id=f"{command_prefix}-emit-granted"),
         )
         cp.sessions.emit(
             session_id,
             EventKind.EXECUTION_COMPLETED,
             {"case_id": proposal.resource_id, "result": "status sent"},
             state_bearing=True,
-            agent_id=agent_id,
-            command_id=f"{command_prefix}-emit-executed",
+            metadata=EmitMetadata(agent_id=agent_id, command_id=f"{command_prefix}-emit-executed"),
         )
         return "APPROVED"
 
@@ -74,7 +74,6 @@ def apply_governance_decision(
         EventKind.APPROVAL_DENIED,
         {"case_id": proposal.resource_id, "decision": decision.value, "provider": provider},
         state_bearing=True,
-        agent_id=agent_id,
-        command_id=f"{command_prefix}-emit-denied",
+        metadata=EmitMetadata(agent_id=agent_id, command_id=f"{command_prefix}-emit-denied"),
     )
     return "DENIED"

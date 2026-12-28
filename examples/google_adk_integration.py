@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
 from agent_control_plane.types.enums import ApprovalDecisionType, EventKind
 from agent_control_plane.types.proposals import ActionProposal
@@ -118,15 +119,14 @@ def main() -> None:
                 EventKind.APPROVAL_GRANTED,
                 {"case_id": case.case_id, "decision": decision, "provider": "google_adk"},
                 state_bearing=True,
-                command_id=f"adk-cycle-{idx}-emit-granted",
+                metadata=EmitMetadata(command_id=f"adk-cycle-{idx}-emit-granted"),
             )
             cp.sessions.emit(
                 session_id,
                 EventKind.EXECUTION_COMPLETED,
                 {"case_id": case.case_id, "result": "status sent"},
                 state_bearing=True,
-                agent_id="google-adk",
-                command_id=f"adk-cycle-{idx}-emit-executed",
+                metadata=EmitMetadata(agent_id="google-adk", command_id=f"adk-cycle-{idx}-emit-executed"),
             )
             print(f"{case.case_id}: APPROVED")
         else:
@@ -140,8 +140,7 @@ def main() -> None:
                 EventKind.APPROVAL_DENIED,
                 {"case_id": case.case_id, "decision": decision, "provider": "google_adk"},
                 state_bearing=True,
-                agent_id="google-adk",
-                command_id=f"adk-cycle-{idx}-emit-denied",
+                metadata=EmitMetadata(agent_id="google-adk", command_id=f"adk-cycle-{idx}-emit-denied"),
             )
             print(f"{case.case_id}: DENIED")
 

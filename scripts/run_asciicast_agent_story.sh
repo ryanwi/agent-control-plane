@@ -105,26 +105,26 @@ run_cmd sqlite3 "${DB_PATH}" '.tables'
 pause
 
 echo
-say_step "[control_sessions]"
+say_step "[agent_runs]"
 say_what "Session lifecycle and budget counters."
 printf "%s$ sqlite3 %s <<'SQL'%s\n" "${C_CMD}" "${DB_PATH}" "${C_RESET}"
 sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT id, session_name, status, max_cost, used_cost, max_action_count, used_action_count
-FROM control_sessions;
+FROM agent_runs;
 SQL
 pause
 
 echo
-say_step "[action_proposals (client resource actions)]"
+say_step "[proposals (client resource actions)]"
 say_what "Rows here reference client-domain resources (customer cases), not control-plane approval records."
 printf "%s$ sqlite3 %s <<'SQL'%s\n" "${C_CMD}" "${DB_PATH}" "${C_RESET}"
 sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT id, session_id, resource_id, resource_type, decision, status, action_tier, risk_level
-FROM action_proposals
+FROM proposals
 ORDER BY created_at;
 SQL
 pause
@@ -156,26 +156,26 @@ SELECT
   p.decision,
   t.status AS approval_status
 FROM approval_tickets t
-JOIN action_proposals p ON p.id = t.proposal_id
+JOIN proposals p ON p.id = t.proposal_id
 ORDER BY t.created_at;
 SQL
 pause
 
 echo
-say_step "[control_events]"
+say_step "[audit_events]"
 say_what "State-bearing event trail suitable for replay/projection."
 printf "%s$ sqlite3 %s <<'SQL'%s\n" "${C_CMD}" "${DB_PATH}" "${C_RESET}"
 sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT session_id, seq, event_kind, state_bearing, agent_id
-FROM control_events
+FROM audit_events
 ORDER BY seq;
 SQL
 pause
 
 echo
-say_step "[command_ledger]"
+say_step "[idempotency_ledger]"
 say_what "Idempotency records for mutating operations."
 say_why "If retried with same command_id, writes are replay-safe."
 printf "%s$ sqlite3 %s <<'SQL'%s\n" "${C_CMD}" "${DB_PATH}" "${C_RESET}"
@@ -183,7 +183,7 @@ sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT command_id, operation, session_id
-FROM command_ledger
+FROM idempotency_ledger
 ORDER BY created_at;
 SQL
 pause

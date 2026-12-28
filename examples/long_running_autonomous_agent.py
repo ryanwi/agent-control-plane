@@ -19,14 +19,12 @@ from pathlib import Path
 from time import sleep
 from uuid import UUID
 
+from governance_demo_common import GovernanceDecision, apply_governance_decision
+
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
 from agent_control_plane.types.enums import EventKind
 from agent_control_plane.types.proposals import ActionProposal
-
-try:
-    from examples.governance_demo_common import GovernanceDecision, apply_governance_decision
-except ModuleNotFoundError:  # pragma: no cover - supports direct script execution
-    from governance_demo_common import GovernanceDecision, apply_governance_decision
 
 
 class Horizon(StrEnum):
@@ -224,8 +222,12 @@ class LongRunningSupportAgent:
                     EventKind.BUDGET_EXHAUSTED,
                     {"cycle": cycle_no, "case_id": case.case_id},
                     state_bearing=True,
-                    agent_id="long-running-support-agent",
-                    command_id=(f"{horizon.value}-session-{stats.session_sequence}-cycle-{cycle_no}-budget-exhausted"),
+                    metadata=EmitMetadata(
+                        agent_id="long-running-support-agent",
+                        command_id=(
+                            f"{horizon.value}-session-{stats.session_sequence}-cycle-{cycle_no}-budget-exhausted"
+                        ),
+                    ),
                 )
 
         status = apply_governance_decision(
@@ -268,9 +270,9 @@ class LongRunningSupportAgent:
         denied_events = 0
         for sid in session_ids:
             for event in self.cp.sessions.replay(sid, after_seq=0, limit=10_000):
-                if event.event_kind == EventKind.APPROVAL_GRANTED:
+                if event.kind == EventKind.APPROVAL_GRANTED:
                     granted_events += 1
-                elif event.event_kind == EventKind.APPROVAL_DENIED:
+                elif event.kind == EventKind.APPROVAL_DENIED:
                     denied_events += 1
         return granted_events, denied_events
 

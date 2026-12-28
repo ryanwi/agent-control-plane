@@ -112,10 +112,10 @@ async def demo_event_emission() -> None:
         await conn.run_sync(Base.metadata.create_all)
 
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    uow = AsyncSqlAlchemyUnitOfWork(session_factory)
 
-    async with uow:
-        event_store = EventStore(uow.events)
+    async with session_factory() as db:
+        uow = AsyncSqlAlchemyUnitOfWork(db)
+        event_store = EventStore(uow.event_repo)
         acc = SessionRiskAccumulator(
             score_threshold_medium=Decimal("5.0"),
             event_store=event_store,
@@ -127,8 +127,8 @@ async def demo_event_emission() -> None:
             await acc.assess(sid, _proposal(sid, "list_customers"), RiskLevel.LOW)
 
         await uow.commit()
-        events = await uow.events.sessions.replay(sid)
-        escalation_events = [e for e in events if e.event_kind == EventKind.SESSION_RISK_ESCALATED]
+        events = await uow.event_repo.replay(sid)
+        escalation_events = [e for e in events if e.kind == EventKind.SESSION_RISK_ESCALATED]
         print(f"  SESSION_RISK_ESCALATED events emitted: {len(escalation_events)}")
         for e in escalation_events:
             print(f"    payload: {e.payload}")
@@ -137,7 +137,7 @@ async def demo_event_emission() -> None:
 
 
 async def main() -> None:
-    print("SessionRiskAccumulator demo — agent-control-plane v0.10.0")
+    print("SessionRiskAccumulator demo — agent-control-plane")
     await demo_score_accumulation()
     await demo_pattern_detection()
     await demo_session_isolation()

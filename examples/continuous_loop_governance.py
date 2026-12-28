@@ -13,6 +13,7 @@ from pathlib import Path
 from time import sleep
 from uuid import UUID
 
+from agent_control_plane import EmitMetadata
 from agent_control_plane.sync import ControlPlaneFacade as ControlPlaneClient
 from agent_control_plane.sync import DictEventMapper
 from agent_control_plane.types.enums import ApprovalDecisionType, EventKind
@@ -68,8 +69,7 @@ class SupportAgent:
                 EventKind.APPROVAL_DENIED,
                 {"proposal_id": str(proposal.id), "resource_id": proposal.resource_id, "cycle": cycle_no},
                 state_bearing=True,
-                agent_id="support-agent",
-                command_id=f"story-{cycle_tag}-emit-approval-denied",
+                metadata=EmitMetadata(agent_id="support-agent", command_id=f"story-{cycle_tag}-emit-approval-denied"),
             )
             print(f"approval_status={denied_ticket.status}")
             print(
@@ -89,8 +89,7 @@ class SupportAgent:
             EventKind.APPROVAL_GRANTED,
             {"proposal_id": str(proposal.id), "resource_id": proposal.resource_id, "cycle": cycle_no},
             state_bearing=True,
-            agent_id="support-agent",
-            command_id=f"story-{cycle_tag}-emit-approval-granted",
+            metadata=EmitMetadata(agent_id="support-agent", command_id=f"story-{cycle_tag}-emit-approval-granted"),
         )
         print(f"approval_status={approved_ticket.status}")
         print(f"approval_granted_for=decision={proposal.decision} on {proposal.resource_type}:{proposal.resource_id}")
@@ -109,8 +108,7 @@ class SupportAgent:
             EventKind.EXECUTION_COMPLETED,
             {"proposal_id": str(proposal.id), "status": "ok", "cycle": cycle_no},
             state_bearing=True,
-            agent_id="support-agent",
-            command_id=f"story-{cycle_tag}-emit-execution",
+            metadata=EmitMetadata(agent_id="support-agent", command_id=f"story-{cycle_tag}-emit-execution"),
         )
         print("execution_status=completed")
 

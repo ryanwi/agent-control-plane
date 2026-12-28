@@ -22,7 +22,7 @@ sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT id, session_name, status, max_cost, used_cost, max_action_count, used_action_count
-FROM control_sessions;
+FROM agent_runs;
 SQL
 
 echo
@@ -31,7 +31,7 @@ sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT id, session_id, resource_id, decision, status, action_tier, risk_level
-FROM action_proposals
+FROM proposals
 ORDER BY created_at;
 SQL
 
@@ -51,7 +51,7 @@ sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT session_id, seq, event_kind, state_bearing, agent_id
-FROM control_events
+FROM audit_events
 ORDER BY seq;
 SQL
 
@@ -61,6 +61,6 @@ sqlite3 "${DB_PATH}" <<'SQL'
 .headers on
 .mode column
 SELECT command_id, operation, session_id
-FROM command_ledger
+FROM idempotency_ledger
 ORDER BY created_at;
 SQL

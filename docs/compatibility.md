@@ -287,7 +287,7 @@ The seven attribution kwargs (`agent_id`, `correlation_id`, `idempotency_key`,
 facade.emit(sid, kind, payload, agent_id=a, state_bearing=True)
 # after
 from agent_control_plane import EmitMetadata
-facade.sessions.emit(sid, kind, payload, metadata=EmitMetadata(agent_id=a, state_bearing=True))
+facade.sessions.emit(sid, kind, payload, state_bearing=True, metadata=EmitMetadata(agent_id=a))
 ```
 
 ### 0.17.0 — `ControlPlaneSetup` takes three sub-configs

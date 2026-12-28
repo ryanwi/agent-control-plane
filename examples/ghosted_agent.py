@@ -97,8 +97,7 @@ async def main():
             risk_level=route.risk_level.value,
             status=ProposalStatus.PENDING.value,
         )
-        uow._session.add(prop)
-        await uow._session.flush()
+        await uow.proposal_repo.create_proposal(prop)
 
         # 2. Create ticket
         ticket = await gate.create_ticket(cs.id, prop.id, timeout_seconds=2)

@@ -16,14 +16,15 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
-from agent_control_plane.types.enums import EventKind
-from agent_control_plane.types.proposals import ActionProposal
-from examples.governance_demo_common import (
+from governance_demo_common import (
     GovernanceDecision,
     apply_governance_decision,
     parse_governance_decision,
 )
+
+from agent_control_plane.sync import ControlPlaneFacade, DictEventMapper
+from agent_control_plane.types.enums import EventKind
+from agent_control_plane.types.proposals import ActionProposal
 
 try:
     from agents import Agent, Runner
