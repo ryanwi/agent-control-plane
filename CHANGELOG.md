@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-27
+
 ### Added
 
 - **`EventConfig` validates `event_map` values at construction** — passing a raw string
@@ -14,6 +16,39 @@
 - **`registry_from_base()` docstring expanded** — now explains that auto-discovery
   is based on mixin inheritance, not class or table names, so hosts using custom
   naming conventions require no extra configuration.
+
+- **`McpGateway` persists approval proposals through the proposal repository** — the
+  gateway previously built the `ActionProposal` ORM row itself; it now calls
+  `uow.proposal_repo.create_proposal()`, so a custom `uow_factory` or proposal repository
+  is honoured for MCP tool calls. The stored row is unchanged.
+
+- **`ProposalRouter.route()` reads session state lazily** — the session is loaded only when
+  a proposal needs clarification or is routed to `STEER`, saving one read per proposal on
+  the auto-approve, always-approve, and blocked paths. A session-repository error no longer
+  surfaces on routes that never use the session.
+
+- **`rollback_to_checkpoint()` validates only the target checkpoint** — it reuses its open
+  session and no longer fails because an unrelated checkpoint payload is malformed.
+
+- **Fewer queries in the SQLAlchemy backends** — token budget config lookups by id use the
+  session identity map, and `has_pending_for_resource()` issues an `EXISTS` query instead
+  of loading a proposal row.
+
+- **Internal de-duplication, no API change** — row-to-DTO mappers shared by the sync and
+  async backends moved to `storage/_mappers.py`; plan-progress, checkpoint, and
+  budget-denial event scans shared by both facades moved to `_projections.py`;
+  `SyncControlPlane` is now composed from private wiring and session-lifecycle base
+  classes with the same public methods.
+
+### Removed
+
+- **`agent_control_plane.builders.AsyncProposalRepositoryNoop`** — an unused protocol that
+  was never exported from the package root. Use `AsyncProposalRepository` instead.
+
+### Fixed
+
+- **Duplicate names in `agent_control_plane.__all__`** — six names were listed twice; each
+  is now listed once.
 
 ## [0.27.0] - 2026-06-14
 
