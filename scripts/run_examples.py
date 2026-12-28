@@ -9,6 +9,7 @@ discarded. Examples that need a third-party agent SDK and an API key are skipped
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ def main() -> None:
                     text=True,
                     timeout=TIMEOUT_SECONDS,
                     stdin=subprocess.DEVNULL,
+                    env={**os.environ, "DEMO_PAUSE_SECONDS": "0"},
                     check=False,
                 )
             except subprocess.TimeoutExpired:

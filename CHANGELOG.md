@@ -11,6 +11,11 @@
   `{"evt": EventKind.CYCLE_STARTED}`) now raises `ValueError` immediately at startup
   rather than failing silently or raising at the first `emit_app` call.
 
+- **`examples/governed_agent_demo.py` and `make demo`** — a 15-second tour in which one
+  agent hits every governance outcome through `McpGateway` (allowed, approval required,
+  blocked, unknown tool, budget exhausted, kill switch) and prints the audit trail. The
+  README now leads with a recording of it.
+
 ### Changed
 
 - **`registry_from_base()` docstring expanded** — now explains that auto-discovery

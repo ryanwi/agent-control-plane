@@ -6,11 +6,12 @@ PYLINT ?= uv run pylint
 
 .DEFAULT_GOAL := help
 
-.PHONY: help sync demo-asciinema demo-asciicast-agent docs-drift openapi-check test lint pylint format typecheck examples check release-tag
+.PHONY: help sync demo demo-asciinema demo-asciicast-agent docs-drift openapi-check test lint pylint format typecheck examples check release-tag
 
 help:
 	@printf "Targets:\n"
 	@printf "  make sync       - install/update dependencies (uv sync --extra dev)\n"
+	@printf "  make demo       - run the short governed-agent demo (examples/governed_agent_demo.py)\n"
 	@printf "  make demo-asciinema - run sync demo and print persisted SQLite data for terminal recording\n"
 	@printf "  make demo-asciicast-agent - create a Python agent file live, run it, and show persisted SQLite data\n"
 	@printf "  make docs-drift - verify AGENTS.md / CLAUDE.md / GEMINI.md stay aligned\n"
@@ -25,6 +26,9 @@ help:
 
 sync:
 	uv sync --extra dev
+
+demo:
+	uv run python examples/governed_agent_demo.py
 
 demo-asciinema:
 	./scripts/run_asciinema_demo.sh

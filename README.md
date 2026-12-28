@@ -8,9 +8,17 @@ The **control plane** decides when/how an agent may act. The **data plane** exec
 
 ## Watch Demo
 
-[Watch interactive terminal recording](https://asciinema.org/a/Mrl2E8gMbNLzNKuM)
+One support agent, one policy, every outcome: a read-only call runs, a refund waits for a human, a blocked and an unknown tool are refused, the budget runs out, and the kill switch stops the session. Every step lands in the audit trail.
 
-[![Agent story terminal demo](docs/demo/control-plane-agent-story.gif)](https://asciinema.org/a/Mrl2E8gMbNLzNKuM)
+![Governed agent demo](docs/demo/governed-agent-demo.gif)
+
+Run it yourself (about 15 seconds, [source](examples/governed_agent_demo.py)):
+
+```bash
+make demo
+```
+
+Longer narrated walkthrough with database inspection: [interactive terminal recording](https://asciinema.org/a/Mrl2E8gMbNLzNKuM).
 
 ## Why This Exists
 
@@ -206,6 +214,7 @@ Notes:
 
 ## Examples
 
+- Governed agent demo (start here): [examples/governed_agent_demo.py](examples/governed_agent_demo.py)
 - Audit trail (Tier 2): [examples/audit_trail.py](examples/audit_trail.py)
 - Sync quickstart: [examples/quickstart_sync.py](examples/quickstart_sync.py)
 - Async quickstart: [examples/quickstart.py](examples/quickstart.py)
