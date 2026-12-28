@@ -3,7 +3,6 @@
 Async mirror of the sync resilient module — same ResiliencePolicy semantics,
 wrapping AsyncControlPlaneFacade gateway objects. See ADR-0009 for design rationale.
 """
-# pylint: disable=broad-exception-caught   # intentional: fail-open/fail-closed dispatch via ResiliencePolicy
 
 from __future__ import annotations
 

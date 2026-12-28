@@ -87,9 +87,26 @@ from agent_control_plane.types.sessions import SessionState
 
 
 @dataclass
-class _SchemaGuard:
+class _OwnedEngine:
+    """The engine a facade created itself (if any): lazy schema creation and disposal."""
+
+    engine: AsyncEngine | None = None
     initialized: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def ensure_schema(self, registry: RegistryProtocol) -> None:
+        if self.engine is None or self.initialized:
+            return
+        async with self.lock:
+            if not self.initialized:
+                with registry_scope(registry):
+                    async with self.engine.begin() as conn:
+                        await conn.run_sync(Base.metadata.create_all)
+                self.initialized = True
+
+    async def dispose(self) -> None:
+        if self.engine is not None:
+            await self.engine.dispose()
 
 
 # Type alias for the session_scope callable passed to gateways
@@ -1169,9 +1186,6 @@ class AsyncAgentGateway(_AsyncGatewayBase):
 class AsyncControlPlaneFacade:
     """Async entry point — composes focused async gateway objects."""
 
-    # A composition root: one attribute per focused gateway, plus engine/schema state.
-    # pylint: disable=too-many-instance-attributes
-
     def __init__(
         self,
         *,
@@ -1183,11 +1197,10 @@ class AsyncControlPlaneFacade:
         uow_factory: Callable[[AsyncSession], AsyncSqlAlchemyUnitOfWork] | None = None,
         register_reference_models: bool = True,
     ) -> None:
-        self._engine = engine
+        self._owned_engine = _OwnedEngine(engine)
         self._session_factory = session_factory
         self._registry = registry or ScopedModelRegistry()
         self._uow_factory = uow_factory or AsyncSqlAlchemyUnitOfWork
-        self._schema = _SchemaGuard()
         if register_reference_models:
             register_models(registry=self._registry)
         self.sessions: AsyncSessionGateway = AsyncSessionGateway(
@@ -1245,18 +1258,11 @@ class AsyncControlPlaneFacade:
         )
 
     async def close(self) -> None:
-        if self._engine is not None:
-            await self._engine.dispose()
+        await self._owned_engine.dispose()
 
     @asynccontextmanager
     async def session_scope(self) -> AsyncIterator[AsyncSession]:
-        if self._engine is not None and not self._schema.initialized:
-            async with self._schema.lock:
-                if not self._schema.initialized:
-                    with registry_scope(self._registry):
-                        async with self._engine.begin() as conn:
-                            await conn.run_sync(Base.metadata.create_all)
-                    self._schema.initialized = True
+        await self._owned_engine.ensure_schema(self._registry)
         with registry_scope(self._registry):
             async with self._session_factory() as db:
                 yield db

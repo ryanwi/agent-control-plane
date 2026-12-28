@@ -3,7 +3,6 @@
 Eliminates the try/except boilerplate that consumers independently build
 around every control-plane call. See ADR-0009 for design rationale.
 """
-# pylint: disable=broad-exception-caught   # intentional: fail-open/fail-closed dispatch via ResiliencePolicy
 
 from __future__ import annotations
 
