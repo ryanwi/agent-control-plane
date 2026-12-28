@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-27
+
 ### Changed
 
 - **Session status now agrees with how the session ended** *(behavior change)* — see
