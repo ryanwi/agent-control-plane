@@ -61,6 +61,8 @@ class ListEvaluator:
 
     def __init__(self, config: ListEvaluatorConfig) -> None:
         self._config = config
+        self._blocklist = frozenset(b.strip().lower() for b in config.blocklist)
+        self._allowlist = frozenset(a.strip().lower() for a in config.allowlist)
 
     @property
     def name(self) -> str:
@@ -74,10 +76,10 @@ class ListEvaluator:
         value = str(getattr(proposal, self._config.field, ""))
         normalized = value.strip().lower()
 
-        if normalized in {b.strip().lower() for b in self._config.blocklist}:
+        if normalized in self._blocklist:
             return EvaluatorResult(allow=False, reason=f"Value in blocklist: {value}")
 
-        if self._config.allowlist and normalized not in {a.strip().lower() for a in self._config.allowlist}:
+        if self._allowlist and normalized not in self._allowlist:
             return EvaluatorResult(allow=False, reason=f"Value not in allowlist: {value}")
 
         return EvaluatorResult(allow=True, reason="List check passed")

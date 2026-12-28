@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
-from uuid import UUID
 
 from agent_control_plane.engine.budget_tracker import BudgetTracker
 from agent_control_plane.engine.event_store import EventStore
@@ -20,7 +18,6 @@ from agent_control_plane.storage.protocols import (
     AsyncEventRepository,
     AsyncSessionRepository,
 )
-from agent_control_plane.types.enums import ProposalStatus
 
 
 @dataclass
@@ -43,11 +40,6 @@ class KillSwitchServices:
 
     def get_capabilities(self) -> CapabilitySet:
         return resolve_capabilities(self.capability_provider)
-
-
-class AsyncProposalRepositoryNoop(Protocol):
-    async def update_status(self, proposal_id: UUID, status: ProposalStatus) -> None: ...
-    async def has_pending_for_resource(self, session_id: UUID, resource_id: str) -> bool: ...
 
 
 def build_session_event_budget(

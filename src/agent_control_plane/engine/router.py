@@ -95,6 +95,13 @@ class ProposalRouter:
             return cast(SessionState | None, self.session_repository.get_session(proposal.session_id))
         return None
 
+    async def _update_session(self, proposal: ActionProposal, **fields: Any) -> None:
+        if self.session_repository is None or proposal.session_id is None:
+            return
+        result = self.session_repository.update_session(proposal.session_id, **fields)
+        if self._session_repo_is_async:
+            await result
+
     def _get_clarification_fields(self, proposal: ActionProposal) -> list[str]:
         meta = proposal.metadata
         if not meta:
@@ -122,15 +129,7 @@ class ProposalRouter:
         resolved_state = await self._resolve_session_state(proposal, session_state)
         if resolved_state is not None:
             resolved_state.status = SessionStatus.SUSPENDED_FOR_CLARIFICATION
-            if self.session_repository is not None and proposal.session_id is not None:
-                if self._session_repo_is_async:
-                    await self.session_repository.update_session(
-                        proposal.session_id, status=SessionStatus.SUSPENDED_FOR_CLARIFICATION
-                    )
-                else:
-                    self.session_repository.update_session(
-                        proposal.session_id, status=SessionStatus.SUSPENDED_FOR_CLARIFICATION
-                    )
+            await self._update_session(proposal, status=SessionStatus.SUSPENDED_FOR_CLARIFICATION)
 
         if self.event_store is not None and proposal.session_id is not None:
             await self.event_store.append(
@@ -158,7 +157,7 @@ class ProposalRouter:
         session_state: SessionState | None = None,
     ) -> RoutingDecision | None:
         resolved_state = await self._resolve_session_state(proposal, session_state)
-        max_retries = getattr(self.policy_engine.policy, "max_steering_retries", 3)
+        max_retries = self.policy_engine.policy.max_steering_retries
         steer_count = 0
         if resolved_state is not None:
             steer_count = resolved_state.steering_history.get(proposal.decision, 0)
@@ -187,15 +186,7 @@ class ProposalRouter:
 
         if resolved_state is not None:
             resolved_state.steering_history[proposal.decision] = steer_count + 1
-            if self.session_repository is not None and proposal.session_id is not None:
-                if self._session_repo_is_async:
-                    await self.session_repository.update_session(
-                        proposal.session_id, steering_history=resolved_state.steering_history
-                    )
-                else:
-                    self.session_repository.update_session(
-                        proposal.session_id, steering_history=resolved_state.steering_history
-                    )
+            await self._update_session(proposal, steering_history=resolved_state.steering_history)
         return None
 
     async def route(
@@ -208,10 +199,9 @@ class ProposalRouter:
         if agent_decision is not None:
             return agent_decision
 
-        resolved_state = await self._resolve_session_state(proposal, session_state)
         original_risk_level = self.policy_engine.classify_risk_level(proposal)
 
-        clarify_decision = await self._check_clarification(proposal, original_risk_level, resolved_state)
+        clarify_decision = await self._check_clarification(proposal, original_risk_level, session_state)
         if clarify_decision is not None:
             return clarify_decision
 
@@ -228,7 +218,7 @@ class ProposalRouter:
         )
 
         if tier == ActionTier.STEER:
-            steer_decision = await self._check_steering_limit(proposal, resolved_state)
+            steer_decision = await self._check_steering_limit(proposal, session_state)
             if steer_decision is not None:
                 return steer_decision
 

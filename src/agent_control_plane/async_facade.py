@@ -16,9 +16,19 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from agent_control_plane._projections import (
+    checkpoints_from_events,
+    count_budget_denials,
+    find_checkpoint,
+    plan_progress_from_events,
+)
 from agent_control_plane._scorecard import ScorecardAcc, accumulate_scorecard_event, finalize_scorecard, normalize_utc
 from agent_control_plane.engine.concurrency import CycleAlreadyActiveError
-from agent_control_plane.engine.state_integrity import SessionStateIntegrityError, validate_session_integrity
+from agent_control_plane.engine.state_integrity import (
+    SessionStateIntegrityError,
+    validate_session_integrity,
+    violations_payload,
+)
 from agent_control_plane.models.reference import Base, register_models
 from agent_control_plane.models.registry import RegistryProtocol, ScopedModelRegistry, registry_scope
 from agent_control_plane.storage.sqlalchemy_async import AsyncSqlAlchemyUnitOfWork
@@ -422,6 +432,21 @@ class AsyncSessionGateway(_AsyncGatewayBase):
 class AsyncLifecycleGateway(_AsyncGatewayBase):
     """Async-specific session state transitions and cycle management."""
 
+    @staticmethod
+    async def _assert_integrity(uow: AsyncSqlAlchemyUnitOfWork, cs: SessionState) -> None:
+        """Record and raise if persisted session state violates an invariant."""
+        violations = validate_session_integrity(cs)
+        if not violations:
+            return
+        await uow.event_repo.append(
+            session_id=cs.id,
+            event_kind=EventKind.SESSION_STATE_INVALID,
+            payload=violations_payload(violations),
+            state_bearing=True,
+        )
+        await uow.commit()
+        raise SessionStateIntegrityError(violations)
+
     async def activate_session(self, session_id: UUID) -> SessionLifecycleResult:
         async with self._session_scope() as db:
             uow = self._uow_factory(db)
@@ -430,16 +455,7 @@ class AsyncLifecycleGateway(_AsyncGatewayBase):
                 raise ValueError(f"Cannot activate session in state {cs.status}")
             if cs.killed_at is not None:
                 raise ValueError(f"Cannot activate a killed session (killed_at={cs.killed_at})")
-            violations = validate_session_integrity(cs)
-            if violations:
-                await uow.event_repo.append(
-                    session_id=session_id,
-                    event_kind=EventKind.SESSION_STATE_INVALID,
-                    payload={"violations": [{"code": v.code, "message": v.message} for v in violations]},
-                    state_bearing=True,
-                )
-                await uow.commit()
-                raise SessionStateIntegrityError(violations)
+            await self._assert_integrity(uow, cs)
             now = datetime.now(UTC)
             await uow.session_repo.update_session(
                 session_id, status=SessionStatus.ACTIVE, started_at=now, updated_at=now
@@ -486,16 +502,7 @@ class AsyncLifecycleGateway(_AsyncGatewayBase):
                     payload={"resolved_parameters": resolved_parameters},
                     state_bearing=True,
                 )
-            violations = validate_session_integrity(cs)
-            if violations:
-                await uow.event_repo.append(
-                    session_id=session_id,
-                    event_kind=EventKind.SESSION_STATE_INVALID,
-                    payload={"violations": [{"code": v.code, "message": v.message} for v in violations]},
-                    state_bearing=True,
-                )
-                await uow.commit()
-                raise SessionStateIntegrityError(violations)
+            await self._assert_integrity(uow, cs)
             await uow.session_repo.update_session(session_id, status=SessionStatus.ACTIVE, updated_at=datetime.now(UTC))
             await uow.commit()
             session = await uow.session_repo.get_session(session_id)
@@ -838,50 +845,7 @@ class AsyncAgenticGateway(_AsyncGatewayBase):
 
     async def get_plan_progress(self, session_id: UUID, goal_id: UUID) -> PlanProgress:
         events = await self._replay_events(session_id)
-        goal = next(
-            (
-                Goal.model_validate(e.payload)
-                for e in events
-                if e.kind == EventKind.GOAL_CREATED
-                and isinstance(e.payload, dict)
-                and e.payload.get("id") == str(goal_id)
-            ),
-            None,
-        )
-        if goal is None:
-            raise ValueError(f"Goal not found: {goal_id}")
-        plan = next(
-            (
-                Plan.model_validate(e.payload)
-                for e in events
-                if e.kind == EventKind.PLAN_CREATED
-                and isinstance(e.payload, dict)
-                and e.payload.get("goal_id") == str(goal_id)
-            ),
-            None,
-        )
-        completed_steps = failed_steps = running_steps = 0
-        if plan is not None:
-            total_steps = len(plan.steps)
-            for e in events:
-                if not isinstance(e.payload, dict) or e.payload.get("plan_id") != str(plan.id):
-                    continue
-                if e.kind == EventKind.PLAN_STEP_COMPLETED:
-                    completed_steps += 1
-                elif e.kind == EventKind.PLAN_STEP_FAILED:
-                    failed_steps += 1
-                elif e.kind == EventKind.PLAN_STEP_STARTED:
-                    running_steps += 1
-        else:
-            total_steps = 0
-        return PlanProgress(
-            goal=goal,
-            plan=plan,
-            total_steps=total_steps,
-            completed_steps=completed_steps,
-            failed_steps=failed_steps,
-            running_steps=running_steps,
-        )
+        return plan_progress_from_events(events, goal_id)
 
     async def record_evaluation(
         self,
@@ -993,11 +957,7 @@ class AsyncAgenticGateway(_AsyncGatewayBase):
 
     async def list_checkpoints(self, session_id: UUID, *, limit: int = 50, offset: int = 0) -> Page[SessionCheckpoint]:
         rows = await self._replay_events(session_id)
-        checkpoints = [
-            SessionCheckpoint.model_validate(e.payload)
-            for e in rows
-            if e.kind == EventKind.CHECKPOINT_CREATED and isinstance(e.payload, dict)
-        ]
+        checkpoints = checkpoints_from_events(rows)
         sliced = checkpoints[offset : offset + limit + 1]
         has_more = len(sliced) > limit
         return Page(items=sliced[:limit], next_offset=(offset + limit if has_more else None))
@@ -1016,8 +976,8 @@ class AsyncAgenticGateway(_AsyncGatewayBase):
             cached = await self._cached(uow, command_id, operation)
             if cached is not None:
                 return RollbackResult.model_validate(cached)
-            cps = (await self.list_checkpoints(session_id, limit=10_000, offset=0)).items
-            target = next((cp for cp in cps if cp.id == checkpoint_id), None)
+            events = await uow.event_repo.replay(session_id, after_seq=0, limit=10_000)
+            target = find_checkpoint(events, checkpoint_id)
             if target is None:
                 raise ValueError(f"Checkpoint not found: {checkpoint_id}")
             last = await uow.event_repo.get_last_event(session_id)
@@ -1101,13 +1061,7 @@ class AsyncControlPlaneObserver(_AsyncGatewayBase):
             events = await self._replay_events(sid)
             for event in events:
                 accumulate_scorecard_event(event, scorecard, acc, ws, we)
-            scorecard.budget_denied_count += sum(
-                1
-                for e in events
-                if e.kind == EventKind.KILL_SWITCH_TRIGGERED
-                and isinstance(e.payload, dict)
-                and e.payload.get("reason") in ("budget_denied", "budget_exhausted")
-            )
+            scorecard.budget_denied_count += count_budget_denials(events)
         finalize_scorecard(scorecard, acc)
         return scorecard
 

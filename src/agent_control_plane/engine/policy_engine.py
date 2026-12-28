@@ -61,6 +61,11 @@ class DefaultAssetClassifier:
         return AssetMatch.UNMATCHED
 
 
+def _is_matched_asset(classifier: AssetClassifier | None, resource_id: str) -> bool:
+    """Check if a resource matches the asset classifier; no classifier matches everything."""
+    return classifier is None or classifier.classify(resource_id) == AssetMatch.MATCHED
+
+
 class DefaultRiskClassifier:
     """Default risk classifier using weight and score thresholds.
 
@@ -73,7 +78,7 @@ class DefaultRiskClassifier:
         self._asset_classifier = asset_classifier
 
     def classify(self, proposal: ActionProposal, policy: PolicySnapshot) -> RiskLevel:
-        is_matched = self._is_matched_asset(proposal.resource_id)
+        is_matched = _is_matched_asset(self._asset_classifier, proposal.resource_id)
         auto_cond = policy.auto_approve_conditions
 
         # LOW risk if asset matches AND (weight/score are within auto-approve bounds)
@@ -85,11 +90,6 @@ class DefaultRiskClassifier:
             return RiskLevel.HIGH
 
         return RiskLevel.MEDIUM
-
-    def _is_matched_asset(self, resource_id: str) -> bool:
-        if self._asset_classifier is None:
-            return True
-        return self._asset_classifier.classify(resource_id) == AssetMatch.MATCHED
 
 
 class PolicyEngine:
@@ -197,7 +197,7 @@ class PolicyEngine:
     def _passes_asset_scope(self, proposal: ActionProposal) -> bool:
         """Check if the proposal passes the asset scope filter."""
         if self.policy.asset_scope == AssetScope.MATCHED_ONLY:
-            return self._is_matched_asset(proposal.resource_id)
+            return _is_matched_asset(self._asset_classifier, proposal.resource_id)
         return True
 
     def _can_auto_approve(self, risk_level: RiskLevel) -> bool:
@@ -210,9 +210,3 @@ class PolicyEngine:
 
         # 2. Risk tier check (using comparable enum)
         return risk_level <= auto_cond.max_risk_tier
-
-    def _is_matched_asset(self, resource_id: str) -> bool:
-        """Check if a resource matches the configured asset classifier."""
-        if self._asset_classifier is None:
-            return True
-        return self._asset_classifier.classify(resource_id) == AssetMatch.MATCHED

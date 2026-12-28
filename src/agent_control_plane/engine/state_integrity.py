@@ -48,3 +48,8 @@ def validate_session_integrity(state: SessionState) -> list[IntegrityViolation]:
         violations.append(IntegrityViolation("aborted_without_reason", "session is ABORTED but abort_reason is None"))
 
     return violations
+
+
+def violations_payload(violations: list[IntegrityViolation]) -> dict[str, list[dict[str, str]]]:
+    """Event payload recording *violations* on a SESSION_STATE_INVALID event."""
+    return {"violations": [{"code": v.code, "message": v.message} for v in violations]}

@@ -8,7 +8,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from agent_control_plane.engine.state_integrity import SessionStateIntegrityError, validate_session_integrity
+from agent_control_plane.engine.state_integrity import (
+    SessionStateIntegrityError,
+    validate_session_integrity,
+    violations_payload,
+)
 from agent_control_plane.types.enums import AbortReason, AssetScope, EventKind, ExecutionMode, SessionStatus
 from agent_control_plane.types.sessions import SessionState
 
@@ -136,7 +140,7 @@ class SessionManager:
             await self._event_store.append(
                 session_id=cs.id,
                 event_kind=EventKind.SESSION_STATE_INVALID,
-                payload={"violations": [{"code": v.code, "message": v.message} for v in violations]},
+                payload=violations_payload(violations),
                 state_bearing=True,
             )
         raise SessionStateIntegrityError(violations)

@@ -11,6 +11,7 @@ from agent_control_plane.engine.state_integrity import (
     IntegrityViolation,
     SessionStateIntegrityError,
     validate_session_integrity,
+    violations_payload,
 )
 from agent_control_plane.types.enums import AbortReason, EventKind, SessionStatus
 from agent_control_plane.types.sessions import SessionState
@@ -98,7 +99,7 @@ class CrashRecovery:
         await self.event_store.append(
             session_id=cs.id,
             event_kind=EventKind.SESSION_STATE_INVALID,
-            payload={"violations": [{"code": v.code, "message": v.message} for v in violations]},
+            payload=violations_payload(violations),
             state_bearing=True,
         )
 

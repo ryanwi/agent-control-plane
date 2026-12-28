@@ -22,7 +22,15 @@ from sqlalchemy.orm import Session
 
 from agent_control_plane.engine.budget_tracker import BudgetExhaustedError
 from agent_control_plane.models.registry import ModelRegistry
-from agent_control_plane.types.agents import AgentCapability, AgentMetadata, DelegationProposal
+from agent_control_plane.storage._mappers import (
+    agent_to_dto,
+    budget_config_to_dto,
+    event_to_dto,
+    proposal_to_dto,
+    session_to_dto,
+    ticket_to_dto,
+)
+from agent_control_plane.types.agents import AgentMetadata, DelegationProposal
 from agent_control_plane.types.approvals import ApprovalTicket
 from agent_control_plane.types.enums import (
     ApprovalDecisionType,
@@ -33,8 +41,6 @@ from agent_control_plane.types.enums import (
     SessionStatus,
 )
 from agent_control_plane.types.frames import EventFrame, EventMetadata
-from agent_control_plane.types.ids import ModelId, OrgId, TeamId, UserId
-from agent_control_plane.types.preconditions import decode_preconditions_from_metadata
 from agent_control_plane.types.proposals import ActionProposal
 from agent_control_plane.types.query import CommandResult
 from agent_control_plane.types.sessions import BudgetInfo, SessionState
@@ -70,7 +76,7 @@ class SyncSqlAlchemySessionRepo:
         control_session_model = ModelRegistry.get("ControlSession")
         result = self._session.execute(select(control_session_model).where(control_session_model.id == session_id))
         row = result.scalar_one_or_none()
-        return self._to_dto(row) if row else None
+        return session_to_dto(row) if row else None
 
     def get_session_for_update(self, session_id: UUID) -> SessionState:
         control_session_model = ModelRegistry.get("ControlSession")
@@ -78,7 +84,7 @@ class SyncSqlAlchemySessionRepo:
         row = result.scalar_one_or_none()
         if row is None:
             raise ValueError(f"Session {session_id} not found")
-        return self._to_dto(row)
+        return session_to_dto(row)
 
     def create_session(self, **kwargs: Any) -> SessionState:
         control_session_model = ModelRegistry.get("ControlSession")
@@ -86,7 +92,7 @@ class SyncSqlAlchemySessionRepo:
         cs = control_session_model(id=sid, **kwargs)
         self._session.add(cs)
         self._session.flush()
-        return self._to_dto(cs)
+        return session_to_dto(cs)
 
     def update_session(self, session_id: UUID, **fields: Any) -> None:
         control_session_model = ModelRegistry.get("ControlSession")
@@ -108,7 +114,7 @@ class SyncSqlAlchemySessionRepo:
         if statuses:
             query = query.where(control_session_model.status.in_(statuses))
         result = self._session.execute(query)
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [session_to_dto(row) for row in result.scalars().all()]
 
     def increment_budget(self, session_id: UUID, cost: Decimal, action_count: int) -> None:
         control_session_model = ModelRegistry.get("ControlSession")
@@ -171,29 +177,6 @@ class SyncSqlAlchemySessionRepo:
         self._session.add(counter)
         self._session.flush()
 
-    def _to_dto(self, row: Any) -> SessionState:
-        return SessionState(
-            id=row.id,
-            session_name=row.session_name,
-            status=row.status,
-            execution_mode=row.execution_mode,
-            asset_scope=getattr(row, "asset_scope", None),
-            max_cost=row.max_cost,
-            used_cost=row.used_cost,
-            max_action_count=row.max_action_count,
-            used_action_count=row.used_action_count,
-            active_policy_id=getattr(row, "active_policy_id", None),
-            active_cycle_id=getattr(row, "active_cycle_id", None),
-            dry_run_session_id=getattr(row, "dry_run_session_id", None),
-            steering_history=getattr(row, "steering_history", {}),
-            abort_reason=getattr(row, "abort_reason", None),
-            abort_details=getattr(row, "abort_details", None),
-            killed_at=getattr(row, "killed_at", None),
-            created_at=row.created_at,
-            started_at=getattr(row, "started_at", None),
-            updated_at=getattr(row, "updated_at", None),
-        )
-
 
 class SyncSqlAlchemyEventRepo:
     """Sync SQLAlchemy implementation of EventRepository."""
@@ -238,7 +221,7 @@ class SyncSqlAlchemyEventRepo:
             .order_by(control_event_model.seq)
             .limit(limit)
         )
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [event_to_dto(row) for row in result.scalars().all()]
 
     def get_last_event(self, session_id: UUID) -> EventFrame | None:
         control_event_model = ModelRegistry.get("ControlEvent")
@@ -249,7 +232,7 @@ class SyncSqlAlchemyEventRepo:
             .limit(1)
         )
         row = result.scalar_one_or_none()
-        return self._to_dto(row) if row else None
+        return event_to_dto(row) if row else None
 
     def list_state_bearing_events(
         self, *, session_id: UUID | None = None, limit: int = 100, offset: int = 0
@@ -265,7 +248,7 @@ class SyncSqlAlchemyEventRepo:
         if session_id is not None:
             query = query.where(control_event_model.session_id == session_id)
         result = self._session.execute(query)
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [event_to_dto(row) for row in result.scalars().all()]
 
     def _allocate_seq(self, session_id: UUID) -> int:
         session_seq_counter_model = ModelRegistry.get("SessionSeqCounter")
@@ -282,21 +265,6 @@ class SyncSqlAlchemyEventRepo:
             .values(next_seq=session_seq_counter_model.next_seq + 1)
         )
         return int(allocated)
-
-    def _to_dto(self, row: Any) -> EventFrame:
-        return EventFrame(
-            event_id=row.id,
-            session_id=row.session_id,
-            seq=row.seq,
-            kind=row.event_kind,
-            agent_id=row.agent_id,
-            correlation_id=row.correlation_id,
-            payload=row.payload,
-            state_bearing=getattr(row, "state_bearing", False),
-            routing_decision=row.routing_decision,
-            routing_reason=row.routing_reason,
-            created_at=row.created_at,
-        )
 
 
 class SyncSqlAlchemyApprovalRepo:
@@ -316,13 +284,13 @@ class SyncSqlAlchemyApprovalRepo:
         )
         self._session.add(ticket)
         self._session.flush()
-        return self._to_dto(ticket)
+        return ticket_to_dto(ticket)
 
     def get_ticket(self, ticket_id: UUID) -> ApprovalTicket | None:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
         result = self._session.execute(select(approval_ticket_model).where(approval_ticket_model.id == ticket_id))
         row = result.scalar_one_or_none()
-        return self._to_dto(row) if row else None
+        return ticket_to_dto(row) if row else None
 
     def get_pending_ticket_for_update(self, ticket_id: UUID) -> ApprovalTicket:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
@@ -334,7 +302,7 @@ class SyncSqlAlchemyApprovalRepo:
             raise ValueError(f"Ticket {ticket_id} not found")
         if ticket.status != ApprovalStatus.PENDING:
             raise ValueError(f"Ticket {ticket_id} is not pending (status={ticket.status})")
-        return self._to_dto(ticket)
+        return ticket_to_dto(ticket)
 
     def get_ticket_for_update(self, ticket_id: UUID) -> ApprovalTicket:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
@@ -344,7 +312,7 @@ class SyncSqlAlchemyApprovalRepo:
         ticket = result.scalar_one_or_none()
         if ticket is None:
             raise ValueError(f"Ticket {ticket_id} not found")
-        return self._to_dto(ticket)
+        return ticket_to_dto(ticket)
 
     def update_ticket(self, ticket_id: UUID, **fields: Any) -> None:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
@@ -359,7 +327,7 @@ class SyncSqlAlchemyApprovalRepo:
             query = query.where(approval_ticket_model.session_id == session_id)
         query = query.order_by(approval_ticket_model.created_at.desc())
         result = self._session.execute(query)
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [ticket_to_dto(row) for row in result.scalars().all()]
 
     def list_tickets(
         self,
@@ -377,7 +345,7 @@ class SyncSqlAlchemyApprovalRepo:
             query = query.where(approval_ticket_model.status.in_(statuses))
         query = query.order_by(approval_ticket_model.created_at.desc()).offset(offset).limit(limit)
         result = self._session.execute(query)
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [ticket_to_dto(row) for row in result.scalars().all()]
 
     def get_session_scope_tickets(self, session_id: UUID) -> list[ApprovalTicket]:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
@@ -388,7 +356,7 @@ class SyncSqlAlchemyApprovalRepo:
                 approval_ticket_model.decision_type == ApprovalDecisionType.ALLOW_FOR_SESSION,
             )
         )
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [ticket_to_dto(row) for row in result.scalars().all()]
 
     def decrement_scope_count(self, ticket_id: UUID) -> None:
         approval_ticket_model = ModelRegistry.get("ApprovalTicket")
@@ -428,29 +396,8 @@ class SyncSqlAlchemyApprovalRepo:
             ticket.status = ApprovalStatus.EXPIRED
             ticket.decided_at = now
             ticket.decision_reason = "Timeout expired (safe default: deny)"
-            dtos.append(self._to_dto(ticket))
+            dtos.append(ticket_to_dto(ticket))
         return dtos
-
-    def _to_dto(self, row: Any) -> ApprovalTicket:
-        return ApprovalTicket(
-            id=row.id,
-            session_id=row.session_id,
-            proposal_id=row.proposal_id,
-            scope_resource_ids=getattr(row, "scope_resource_ids", None),
-            scope_max_cost=getattr(row, "scope_max_cost", None),
-            scope_max_count=getattr(row, "scope_max_count", None),
-            scope_expiry=getattr(row, "scope_expiry", None),
-            status=row.status,
-            decision_type=getattr(row, "decision_type", None),
-            decided_by=getattr(row, "decided_by", None),
-            decision_reason=getattr(row, "decision_reason", None),
-            timeout_at=getattr(row, "timeout_at", None),
-            created_at=row.created_at,
-            decided_at=getattr(row, "decided_at", None),
-            revoked_by=getattr(row, "revoked_by", None),
-            revocation_reason=getattr(row, "revocation_reason", None),
-            revoked_at=getattr(row, "revoked_at", None),
-        )
 
 
 class SyncSqlAlchemyProposalRepo:
@@ -479,13 +426,13 @@ class SyncSqlAlchemyProposalRepo:
         )
         self._session.add(row)
         self._session.flush()
-        return self._to_dto(row)
+        return proposal_to_dto(row)
 
     def get_proposal(self, proposal_id: UUID) -> ActionProposal | None:
         action_proposal_model = ModelRegistry.get("ActionProposal")
         result = self._session.execute(select(action_proposal_model).where(action_proposal_model.id == proposal_id))
         row = result.scalar_one_or_none()
-        return self._to_dto(row) if row else None
+        return proposal_to_dto(row) if row else None
 
     def list_proposals(
         self,
@@ -503,7 +450,7 @@ class SyncSqlAlchemyProposalRepo:
             query = query.where(action_proposal_model.status.in_(statuses))
         query = query.order_by(action_proposal_model.created_at.desc()).offset(offset).limit(limit)
         result = self._session.execute(query)
-        return [self._to_dto(row) for row in result.scalars().all()]
+        return [proposal_to_dto(row) for row in result.scalars().all()]
 
     def update_status(self, proposal_id: UUID, status: ProposalStatus) -> None:
         action_proposal_model = ModelRegistry.get("ActionProposal")
@@ -514,38 +461,15 @@ class SyncSqlAlchemyProposalRepo:
     def has_pending_for_resource(self, session_id: UUID, resource_id: str) -> bool:
         action_proposal_model = ModelRegistry.get("ActionProposal")
         result = self._session.execute(
-            select(action_proposal_model)
-            .where(
-                action_proposal_model.session_id == session_id,
-                action_proposal_model.resource_id == resource_id,
-                action_proposal_model.status == ProposalStatus.PENDING,
+            select(
+                exists().where(
+                    action_proposal_model.session_id == session_id,
+                    action_proposal_model.resource_id == resource_id,
+                    action_proposal_model.status == ProposalStatus.PENDING,
+                )
             )
-            .limit(1)
         )
-        return result.scalar_one_or_none() is not None
-
-    def _to_dto(self, row: Any) -> ActionProposal:
-        metadata, preconditions = decode_preconditions_from_metadata(getattr(row, "metadata_json", {}) or {})
-        return ActionProposal(
-            id=row.id,
-            session_id=row.session_id,
-            agent_id=getattr(row, "agent_id", None),
-            cycle_event_seq=getattr(row, "cycle_event_seq", None),
-            resource_id=row.resource_id,
-            resource_type=row.resource_type,
-            decision=row.decision,
-            reasoning=row.reasoning,
-            metadata=metadata,
-            preconditions=preconditions,
-            weight=row.weight,
-            score=row.score,
-            risk_factors=getattr(row, "risk_factors", []) or [],
-            supporting_signals=getattr(row, "supporting_signals", []) or [],
-            action_tier=row.action_tier,
-            risk_level=row.risk_level,
-            status=row.status,
-            created_at=row.created_at,
-        )
+        return bool(result.scalar())
 
 
 class SyncSqlAlchemyCommandRepo:
@@ -620,31 +544,14 @@ class SyncSqlAlchemyAgentRepo:
         row = self._session.get(agent_record_model, agent_id)
         if not row:
             return None
-        return AgentMetadata(
-            id=row.id,
-            name=row.name,
-            version=row.version,
-            tags=row.tags,
-            capabilities=[AgentCapability(**c) for c in row.capabilities],
-            created_at=row.created_at,
-        )
+        return agent_to_dto(row)
 
     def list_agents(self, tags: list[str] | None = None) -> list[AgentMetadata]:
         agent_record_model = ModelRegistry.get("AgentRecord")
         query = select(agent_record_model)
         result = self._session.execute(query)
         rows = result.scalars().all()
-        agents = [
-            AgentMetadata(
-                id=row.id,
-                name=row.name,
-                version=row.version,
-                tags=row.tags,
-                capabilities=[AgentCapability(**c) for c in row.capabilities],
-                created_at=row.created_at,
-            )
-            for row in rows
-        ]
+        agents = [agent_to_dto(row) for row in rows]
         if tags:
             return [a for a in agents if any(t in a.tags for t in tags)]
         return agents
@@ -695,9 +602,8 @@ class SyncSqlAlchemyTokenBudgetRepo:
 
     def get_budget_config(self, config_id: UUID) -> TokenBudgetConfig | None:
         model = ModelRegistry.get("TokenBudgetConfig")
-        result = self._session.execute(select(model).where(model.id == config_id))
-        row = result.scalar_one_or_none()
-        return self._config_to_dto(row) if row else None
+        row = self._session.get(model, config_id)
+        return budget_config_to_dto(row) if row else None
 
     def list_budget_configs(self, identity: IdentityContext) -> list[TokenBudgetConfig]:
         model = ModelRegistry.get("TokenBudgetConfig")
@@ -718,7 +624,7 @@ class SyncSqlAlchemyTokenBudgetRepo:
         for cond in conditions:
             query = query.where(cond)
         result = self._session.execute(query)
-        return [self._config_to_dto(row) for row in result.scalars().all()]
+        return [budget_config_to_dto(row) for row in result.scalars().all()]
 
     def create_budget_config(self, config: TokenBudgetConfig) -> TokenBudgetConfig:
         model = ModelRegistry.get("TokenBudgetConfig")
@@ -880,22 +786,6 @@ class SyncSqlAlchemyTokenBudgetRepo:
             total_cost_usd=row.total_cost or Decimal("0"),
             model_breakdown=model_breakdown,
             action_count=int(row.action_count),
-        )
-
-    def _config_to_dto(self, row: Any) -> TokenBudgetConfig:
-        allowed_models_raw = getattr(row, "allowed_models", None)
-        allowed_models = [ModelId(m) for m in allowed_models_raw] if allowed_models_raw else None
-        return TokenBudgetConfig(
-            id=row.id,
-            identity=IdentityContext(
-                user_id=UserId(row.user_id) if row.user_id else None,
-                org_id=OrgId(row.org_id) if row.org_id else None,
-                team_id=TeamId(row.team_id) if row.team_id else None,
-            ),
-            period=BudgetPeriod(row.period),
-            max_tokens=row.max_tokens,
-            max_cost_usd=row.max_cost_usd,
-            allowed_models=allowed_models,
         )
 
 

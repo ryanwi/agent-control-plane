@@ -227,8 +227,6 @@ class TokenBudgetTracker:
             if state is not None:
                 states.append(state)
             else:
-                remaining_tokens = config.max_tokens if config.max_tokens is not None else None
-                remaining_cost = config.max_cost_usd if config.max_cost_usd is not None else None
                 states.append(
                     TokenBudgetState(
                         config_id=config.id,
@@ -238,8 +236,8 @@ class TokenBudgetTracker:
                         window_end=window.end,
                         used_tokens=0,
                         used_cost_usd=Decimal("0"),
-                        remaining_tokens=remaining_tokens,
-                        remaining_cost_usd=remaining_cost,
+                        remaining_tokens=config.max_tokens,
+                        remaining_cost_usd=config.max_cost_usd,
                     )
                 )
         return states

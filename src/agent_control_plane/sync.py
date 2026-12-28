@@ -13,6 +13,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from agent_control_plane._projections import (
+    checkpoints_from_events,
+    count_budget_denials,
+    find_checkpoint,
+    plan_progress_from_events,
+)
 from agent_control_plane._scorecard import ScorecardAcc, accumulate_scorecard_event, finalize_scorecard, normalize_utc
 from agent_control_plane.engine.policy_engine import PolicyEngine
 from agent_control_plane.engine.precondition_verifier import PreconditionVerifier, precondition_failure_payload
@@ -172,7 +178,6 @@ class SyncControlPlane:  # pylint: disable=too-many-public-methods
         register_reference_models: bool = True,
         risk_accumulator: SessionRiskAccumulator | None = None,
     ) -> None:
-        self._database_url = database_url
         self._registry = registry or ScopedModelRegistry()
         self._engine = engine or create_engine(database_url, future=True)
         self._session_factory = session_factory or sessionmaker(bind=self._engine, expire_on_commit=False, future=True)
@@ -1046,50 +1051,7 @@ class AgenticGateway(_SyncGatewayBase):
 
     def get_plan_progress(self, session_id: UUID, goal_id: UUID) -> PlanProgress:
         events = self._cp.replay_events(session_id, after_seq=0, limit=10_000)
-        goal = next(
-            (
-                Goal.model_validate(e.payload)
-                for e in events
-                if e.kind == EventKind.GOAL_CREATED
-                and isinstance(e.payload, dict)
-                and e.payload.get("id") == str(goal_id)
-            ),
-            None,
-        )
-        if goal is None:
-            raise ValueError(f"Goal not found: {goal_id}")
-        plan = next(
-            (
-                Plan.model_validate(e.payload)
-                for e in events
-                if e.kind == EventKind.PLAN_CREATED
-                and isinstance(e.payload, dict)
-                and e.payload.get("goal_id") == str(goal_id)
-            ),
-            None,
-        )
-        completed_steps = failed_steps = running_steps = 0
-        if plan is not None:
-            total_steps = len(plan.steps)
-            for e in events:
-                if not isinstance(e.payload, dict) or e.payload.get("plan_id") != str(plan.id):
-                    continue
-                if e.kind == EventKind.PLAN_STEP_COMPLETED:
-                    completed_steps += 1
-                elif e.kind == EventKind.PLAN_STEP_FAILED:
-                    failed_steps += 1
-                elif e.kind == EventKind.PLAN_STEP_STARTED:
-                    running_steps += 1
-        else:
-            total_steps = 0
-        return PlanProgress(
-            goal=goal,
-            plan=plan,
-            total_steps=total_steps,
-            completed_steps=completed_steps,
-            failed_steps=failed_steps,
-            running_steps=running_steps,
-        )
+        return plan_progress_from_events(events, goal_id)
 
     def record_evaluation(
         self,
@@ -1198,11 +1160,7 @@ class AgenticGateway(_SyncGatewayBase):
 
     def list_checkpoints(self, session_id: UUID, *, limit: int = 50, offset: int = 0) -> Page[SessionCheckpoint]:
         events = self._cp.replay_events(session_id, after_seq=0, limit=10_000)
-        rows = [
-            SessionCheckpoint.model_validate(e.payload)
-            for e in events
-            if e.kind == EventKind.CHECKPOINT_CREATED and isinstance(e.payload, dict)
-        ]
+        rows = checkpoints_from_events(events)
         sliced = rows[offset : offset + limit + 1]
         has_more = len(sliced) > limit
         return Page(items=sliced[:limit], next_offset=(offset + limit if has_more else None))
@@ -1221,8 +1179,8 @@ class AgenticGateway(_SyncGatewayBase):
             cached = self._cached(uow, command_id, operation)
             if cached is not None:
                 return RollbackResult.model_validate(cached)
-            cps = self.list_checkpoints(session_id, limit=10_000, offset=0).items
-            target = next((cp for cp in cps if cp.id == checkpoint_id), None)
+            events = uow.event_repo.replay(session_id, after_seq=0, limit=10_000)
+            target = find_checkpoint(events, checkpoint_id)
             if target is None:
                 raise ValueError(f"Checkpoint not found: {checkpoint_id}")
             last = uow.event_repo.get_last_event(session_id)
@@ -1301,13 +1259,7 @@ class ControlPlaneObserver(_SyncGatewayBase):
             events = self._cp.replay_events(sid, after_seq=0, limit=10_000)
             for event in events:
                 accumulate_scorecard_event(event, scorecard, acc, ws, we)
-            scorecard.budget_denied_count += sum(
-                1
-                for e in events
-                if e.kind == EventKind.KILL_SWITCH_TRIGGERED
-                and isinstance(e.payload, dict)
-                and e.payload.get("reason") in ("budget_denied", "budget_exhausted")
-            )
+            scorecard.budget_denied_count += count_budget_denials(events)
         finalize_scorecard(scorecard, acc)
         return scorecard
 

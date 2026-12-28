@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
 
 from agent_control_plane.engine.budget_tracker import BudgetExhaustedError
 from agent_control_plane.engine.policy_engine import PolicyEngine
@@ -27,7 +26,6 @@ from agent_control_plane.engine.runtime_monitor import (
     RuntimeMonitor,
     RuntimeMonitorConfig,
 )
-from agent_control_plane.models.registry import ModelRegistry
 from agent_control_plane.sync import MappedEvent, SyncControlPlane
 from agent_control_plane.types.enums import (
     ActionName,
@@ -36,7 +34,6 @@ from agent_control_plane.types.enums import (
     EventKind,
     GovernanceOutcome,
     McpEventName,
-    ProposalStatus,
     RiskLevel,
     SessionStatus,
     UnknownAppEventPolicy,
@@ -272,8 +269,6 @@ class McpGateway:
         self._precondition_providers: tuple[PreconditionStateProvider, ...] = tuple(precondition_providers or ())
         # Optional cooperative mid-execution interrupt path. Active only when a host
         # supplies an execution factory *and* a risk accumulator is available to watch.
-        self._execution_factory = self._config.execution_factory
-        self._runtime_monitor_config = self._config.runtime_monitor_config
         self._risk_accumulator = risk_accumulator or getattr(control_plane, "_risk_accumulator", None)
 
     def handle_tool_call(self, context: ToolCallContext) -> ToolCallResult:
@@ -286,23 +281,21 @@ class McpGateway:
         action_value = action.value if isinstance(action, ActionName) else action
         self._emit(
             session_id,
+            context,
             McpEventName.TOOL_CALL_RECEIVED,
             {
                 "tool_name": context.tool_name,
                 "agent_id": context.agent_id,
                 "action": action_value,
             },
-            correlation_id=context.correlation_id,
-            idempotency_key=context.idempotency_key,
         )
 
         if action == ActionName.UNKNOWN:
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_BLOCKED,
                 {"tool_name": context.tool_name, "reason": "unknown_tool"},
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise PolicyDeniedError(f"Unknown tool denied by fail-closed policy: {context.tool_name}")
 
@@ -314,14 +307,13 @@ class McpGateway:
         if tier == ActionTier.BLOCKED:
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_BLOCKED,
                 {
                     "tool_name": context.tool_name,
                     "reason": routing.reason,
                     "resolution_step": routing.resolution_step.value,
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise PolicyDeniedError(routing.reason)
 
@@ -329,14 +321,13 @@ class McpGateway:
             ticket_id = self._create_approval_request(session_id, proposal)
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_APPROVAL_REQUIRED,
                 {
                     "tool_name": context.tool_name,
                     "ticket_id": str(ticket_id),
                     "reason": routing.reason,
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise ApprovalRequiredError("Manual approval required", ticket_id=ticket_id)
 
@@ -344,6 +335,7 @@ class McpGateway:
             steering_ctx = self._build_steering_context(proposal, risk_level)
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_STEERED,
                 {
                     "tool_name": context.tool_name,
@@ -351,27 +343,25 @@ class McpGateway:
                     "guidance": steering_ctx.guidance,
                     "suggested_actions": [str(a) for a in steering_ctx.suggested_actions],
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise SteeringRequiredError("Action requires steering", steering=steering_ctx, reason=routing.reason)
 
         if not self._cp.check_budget(session_id, cost=context.estimated_cost, action_count=1):
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_BLOCKED,
                 {
                     "tool_name": context.tool_name,
                     "reason": "budget_denied",
                     "estimated_cost": str(context.estimated_cost),
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise BudgetDeniedError("Budget check failed")
 
         self._emit(
             session_id,
+            context,
             McpEventName.TOOL_CALL_ALLOWED,
             {
                 "tool_name": context.tool_name,
@@ -379,22 +369,19 @@ class McpGateway:
                 "risk_level": risk_level.value,
                 "resolution_step": routing.resolution_step.value,
             },
-            correlation_id=context.correlation_id,
-            idempotency_key=context.idempotency_key,
         )
 
         precondition_result = self._verify_preconditions(session_id, proposal, context)
         if precondition_result.status == PreconditionStatus.FAILED:
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_BLOCKED,
                 {
                     "tool_name": context.tool_name,
                     "reason": "precondition_failed",
                     "outcome": GovernanceOutcome.PRECONDITION_FAILED.value,
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise PreconditionFailedError(
                 f"Precondition check failed for {context.tool_name}: "
@@ -408,14 +395,13 @@ class McpGateway:
         except BudgetExhaustedError as exc:
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_BLOCKED,
                 {
                     "tool_name": context.tool_name,
                     "reason": "budget_exhausted",
                     "cost": str(result.cost),
                 },
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise BudgetDeniedError(str(exc)) from exc
 
@@ -427,13 +413,12 @@ class McpGateway:
             logger.warning("Tool output rejected by response evaluator %r: %s", rejection.evaluator, rejection.reason)
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_RESULT_REJECTED,
                 ToolResultRejectedPayload(
                     tool_name=context.tool_name,
                     evaluator=rejection.evaluator,
                 ).model_dump(),
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise ToolResultRejectedError(
                 f"Tool output rejected by response evaluator: {rejection.evaluator}",
@@ -442,6 +427,7 @@ class McpGateway:
 
         self._emit(
             session_id,
+            context,
             McpEventName.TOOL_CALL_EXECUTED,
             {
                 "tool_name": context.tool_name,
@@ -450,8 +436,6 @@ class McpGateway:
                 "precondition_status": precondition_result.status.value,
                 "precondition_checked_count": precondition_result.checked_count,
             },
-            correlation_id=context.correlation_id,
-            idempotency_key=context.idempotency_key,
         )
         return result
 
@@ -480,7 +464,7 @@ class McpGateway:
         proposal: ActionProposal,
         risk_level: RiskLevel,
     ) -> ToolCallResult:
-        if self._execution_factory is not None and self._risk_accumulator is not None:
+        if self._config.execution_factory is not None and self._risk_accumulator is not None:
             return self._execute_tool_monitored(session_id, context, proposal, risk_level)
         return self._invoke_executor(session_id, context)
 
@@ -497,14 +481,15 @@ class McpGateway:
         stays responsive on the event loop. The monitor only *signals* — it never alters
         the result or swallows the executor's error, both of which propagate unchanged.
         """
-        assert self._execution_factory is not None  # narrowed by caller
+        execution_factory = self._config.execution_factory
+        assert execution_factory is not None  # narrowed by caller
         assert self._risk_accumulator is not None
-        execution = self._execution_factory(context)
+        execution = execution_factory(context)
         monitor = RuntimeMonitor(
             execution,
             self._risk_accumulator,
             event_store=_SyncEmitEventSink(self._cp),
-            config=self._runtime_monitor_config,
+            config=self._config.runtime_monitor_config,
         )
 
         async def _run() -> ToolCallResult:
@@ -519,20 +504,18 @@ class McpGateway:
         except Exception as exc:  # pragma: no cover - defensive conversion
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_FAILED,
                 {"tool_name": context.tool_name, "error": str(exc), "outcome": GovernanceOutcome.FAILED.value},
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise ToolExecutionError(str(exc)) from exc
 
         if not result.ok:
             self._emit(
                 session_id,
+                context,
                 McpEventName.TOOL_CALL_FAILED,
                 {"tool_name": context.tool_name, "error": result.error, "outcome": GovernanceOutcome.FAILED.value},
-                correlation_id=context.correlation_id,
-                idempotency_key=context.idempotency_key,
             )
             raise ToolExecutionError(result.error or "Tool execution failed")
         return result
@@ -578,10 +561,9 @@ class McpGateway:
             return
         self._emit(
             session_id,
+            context,
             McpEventName.TOOL_CALL_BLOCKED,
             {"tool_name": context.tool_name, "agent_id": context.agent_id, "reason": "agent_revoked"},
-            correlation_id=context.correlation_id,
-            idempotency_key=context.idempotency_key,
         )
         raise PolicyDeniedError(f"Agent {context.agent_id} is revoked for session {session_id}")
 
@@ -627,7 +609,7 @@ class McpGateway:
         timeout_at = datetime.now(UTC) + timedelta(seconds=self._config.policy_snapshot.approval_timeout_seconds)
         with self._cp.session_scope() as db:
             uow = self._cp.uow_factory(db)
-            proposal_id = self._insert_proposal_row(db, proposal)
+            proposal_id = uow.proposal_repo.create_proposal(proposal).id
             ticket = uow.approval_repo.create_ticket(session_id, proposal_id, timeout_at)
             uow.event_repo.append(
                 session_id=session_id,
@@ -642,28 +624,6 @@ class McpGateway:
             uow.commit()
             return ticket.id
 
-    def _insert_proposal_row(self, db: Session, proposal: ActionProposal) -> UUID:
-        action_proposal_model = ModelRegistry.get("ActionProposal")
-        row = action_proposal_model(
-            id=proposal.id,
-            session_id=proposal.session_id,
-            cycle_event_seq=proposal.cycle_event_seq,
-            resource_id=proposal.resource_id,
-            resource_type=proposal.resource_type,
-            decision=proposal.decision,
-            reasoning=proposal.reasoning,
-            metadata_json=proposal.persisted_metadata(),
-            weight=proposal.weight,
-            score=proposal.score,
-            action_tier=proposal.action_tier,
-            risk_level=proposal.risk_level,
-            status=ProposalStatus.PENDING,
-            created_at=proposal.created_at,
-        )
-        db.add(row)
-        db.flush()
-        return proposal.id
-
     def _build_steering_context(self, proposal: ActionProposal, risk_level: RiskLevel) -> SteeringContext:
         from agent_control_plane.engine.action_policy import SteeringActionHandler
         from agent_control_plane.types.steering import SteeringContext
@@ -676,12 +636,9 @@ class McpGateway:
     def _emit(
         self,
         session_id: UUID,
+        context: ToolCallContext,
         event_name: McpEventName,
         payload: dict[str, Any],
-        *,
-        correlation_id: UUID | None = None,
-        idempotency_key: str | None = None,
-        state_bearing: bool | None = None,
     ) -> int | None:
         return self._cp.emit_app_event(
             session_id=session_id,
@@ -689,9 +646,8 @@ class McpGateway:
             payload=payload,
             mapper=self._event_mapper,
             unknown_policy=self._config.unknown_event_policy,
-            state_bearing=state_bearing,
             metadata=EventMetadata(
-                correlation_id=correlation_id,
-                idempotency_key=idempotency_key,
+                correlation_id=context.correlation_id,
+                idempotency_key=context.idempotency_key,
             ),
         )

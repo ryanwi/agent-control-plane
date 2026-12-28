@@ -86,7 +86,7 @@ class SessionRiskAccumulator:
         new_recent = [*state.recent_actions, action_name]
         if self._max_window > 0:
             new_recent = new_recent[-self._max_window :]
-        new_score = state.accumulated_score + self._score_contribution(action_risk_level)
+        new_score = state.accumulated_score + _SCORE_WEIGHTS[action_risk_level]
         new_count = state.action_count + 1
         result = self._compute_assessment(
             state,
@@ -204,9 +204,6 @@ class SessionRiskAccumulator:
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
-
-    def _score_contribution(self, risk_level: RiskLevel) -> Decimal:
-        return _SCORE_WEIGHTS[risk_level]
 
     def _check_score_escalation(self, accumulated: Decimal, current_action_risk: RiskLevel) -> _ScoreEscalation:
         if accumulated >= self._score_threshold_high:

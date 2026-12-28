@@ -408,7 +408,6 @@ __all__ = [
     "AliasRegistry",
     "AsyncApprovalRepository",
     "AsyncCommandRepository",
-    "AsyncControlPlaneFacade",
     "AsyncEventRepository",
     "AsyncProposalRepository",
     "AsyncSessionRepository",
@@ -437,7 +436,6 @@ __all__ = [
     "ControlPlaneScorecard",
     "ConcurrencyGuard",
     "ControlEvent",
-    "ControlPlaneFacade",
     "ControlSession",
     # Recovery
     "CrashRecovery",
@@ -491,7 +489,6 @@ __all__ = [
     "ModelAccessDeniedError",
     "ModelAccessResult",
     "ModelGovernancePolicy",
-    "ModelGovernor",
     "ModelId",
     # Models
     "ModelRegistry",
@@ -542,7 +539,6 @@ __all__ = [
     "CancellableExecution",
     "ScopedModelRegistry",
     "registry_from_base",
-    "SessionRiskAccumulator",
     "SessionRiskEscalation",
     "SessionRiskState",
     # Session
@@ -558,7 +554,6 @@ __all__ = [
     "SessionState",
     "SessionStatus",
     "SessionSummary",
-    "SyncControlPlane",
     "SyncSqlAlchemyApprovalRepo",
     "SyncSqlAlchemyCommandRepo",
     "SyncSqlAlchemyEventRepo",
@@ -579,7 +574,6 @@ __all__ = [
     "AsyncTokenBudgetRepository",
     "TokenBudgetState",
     "TokenBudgetStateRow",
-    "TokenBudgetTracker",
     "TokenUsage",
     "TokenUsageLedgerRow",
     "TokenUsageSummary",
