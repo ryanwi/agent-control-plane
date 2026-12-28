@@ -164,8 +164,8 @@ class UnknownAppEventError(ValueError):
     """Raised when an app event cannot be resolved by the configured mapper."""
 
 
-class SyncControlPlane:  # pylint: disable=too-many-public-methods
-    """Synchronous control-plane facade (no asyncio event loop required)."""
+class _SyncPlaneBase:
+    """Engine, registry, and session-scope wiring shared by the sync control plane."""
 
     def __init__(
         self,
@@ -203,6 +203,135 @@ class SyncControlPlane:  # pylint: disable=too-many-public-methods
         """Context manager exposing a raw sync SQLAlchemy session."""
         with registry_scope(self._registry), self._session_factory() as db:
             yield db
+
+
+class _SyncSessionLifecycle(_SyncPlaneBase):
+    """Session state transitions: activate, complete, abort, and kill."""
+
+    def activate_session(self, session_id: UUID) -> SessionLifecycleResult:
+        with self.session_scope() as db:
+            uow = self._uow_factory(db)
+            cs = uow.session_repo.get_session(session_id)
+            if cs is not None and cs.killed_at is not None:
+                raise ValueError(f"Cannot activate a killed session (killed_at={cs.killed_at})")
+            now = datetime.now(UTC)
+            uow.session_repo.update_session(session_id, status=SessionStatus.ACTIVE, started_at=now, updated_at=now)
+            uow.commit()
+            session = uow.session_repo.get_session(session_id)
+            if session is None:
+                raise ValueError(f"Session not found after activation: {session_id}")
+            return SessionLifecycleResult(session=session)
+
+    def complete_session(self, session_id: UUID) -> SessionLifecycleResult:
+        with self.session_scope() as db:
+            uow = self._uow_factory(db)
+            uow.session_repo.update_session(
+                session_id,
+                status=SessionStatus.COMPLETED,
+                active_cycle_id=None,
+                updated_at=datetime.now(UTC),
+            )
+            uow.commit()
+            session = uow.session_repo.get_session(session_id)
+            if session is None:
+                raise ValueError(f"Session not found after completion: {session_id}")
+            return SessionLifecycleResult(session=session)
+
+    def abort_session(
+        self,
+        session_id: UUID,
+        *,
+        reason: str = "Session aborted",
+        abort_reason: AbortReason = AbortReason.OPERATOR_REQUEST,
+    ) -> SessionLifecycleResult:
+        with self.session_scope() as db:
+            uow = self._uow_factory(db)
+            uow.session_repo.update_session(
+                session_id,
+                status=SessionStatus.ABORTED,
+                abort_reason=abort_reason,
+                abort_details=reason,
+                active_cycle_id=None,
+                updated_at=datetime.now(UTC),
+            )
+            uow.commit()
+            session = uow.session_repo.get_session(session_id)
+            if session is None:
+                raise ValueError(f"Session not found after abort: {session_id}")
+            return SessionLifecycleResult(session=session)
+
+    def kill(self, session_id: UUID, reason: str = "Kill switch triggered") -> KillResult:
+        return self._trigger_kill(KillSwitchScope.SESSION_ABORT, session_id=session_id, reason=reason)
+
+    def kill_all(self, reason: str = "System halt") -> KillResult:
+        return self._trigger_kill(KillSwitchScope.SYSTEM_HALT, reason=reason)
+
+    def _trigger_kill(
+        self,
+        scope: KillSwitchScope,
+        *,
+        session_id: UUID | None = None,
+        reason: str = "Kill switch triggered",
+    ) -> KillResult:
+        with self.session_scope() as db:
+            uow = self._uow_factory(db)
+
+            if scope == KillSwitchScope.SESSION_ABORT:
+                if session_id is None:
+                    raise ValueError("session_id required for session_abort")
+                uow.session_repo.update_session(
+                    session_id,
+                    status=SessionStatus.ABORTED,
+                    abort_reason=AbortReason.KILL_SWITCH,
+                    abort_details=reason,
+                    active_cycle_id=None,
+                    updated_at=datetime.now(UTC),
+                )
+                denied = uow.approval_repo.deny_all_pending(session_id)
+                uow.event_repo.append(
+                    session_id,
+                    EventKind.SESSION_ABORTED,
+                    {"reason": reason, "tickets_denied": denied},
+                    state_bearing=True,
+                )
+                uow.commit()
+                return KillResult(
+                    scope=KillSwitchScope.SESSION_ABORT,
+                    session_id=session_id,
+                    tickets_denied=denied,
+                )
+
+            if scope == KillSwitchScope.SYSTEM_HALT:
+                sessions = uow.session_repo.list_sessions(statuses=[SessionStatus.ACTIVE, SessionStatus.CREATED])
+                denied_total = 0
+                for cs in sessions:
+                    uow.session_repo.update_session(
+                        cs.id,
+                        status=SessionStatus.ABORTED,
+                        abort_reason=AbortReason.KILL_SWITCH,
+                        abort_details=reason,
+                        active_cycle_id=None,
+                        updated_at=datetime.now(UTC),
+                    )
+                    denied_total += uow.approval_repo.deny_all_pending(cs.id)
+                    uow.event_repo.append(
+                        cs.id,
+                        EventKind.KILL_SWITCH_TRIGGERED,
+                        {"scope": "system_halt", "reason": reason},
+                        state_bearing=True,
+                    )
+                uow.commit()
+                return KillResult(
+                    scope=KillSwitchScope.SYSTEM_HALT,
+                    sessions_aborted=len(sessions),
+                    tickets_denied=denied_total,
+                )
+
+            raise ValueError(f"Unsupported kill scope for sync API: {scope}")
+
+
+class SyncControlPlane(_SyncSessionLifecycle):
+    """Synchronous control-plane facade (no asyncio event loop required)."""
 
     def create_session(
         self,
@@ -430,127 +559,6 @@ class SyncControlPlane:  # pylint: disable=too-many-public-methods
             state_bearing=mapped.state_bearing if state_bearing is None else state_bearing,
             metadata=merged,
         )
-
-    def activate_session(self, session_id: UUID) -> SessionLifecycleResult:
-        with self.session_scope() as db:
-            uow = self._uow_factory(db)
-            cs = uow.session_repo.get_session(session_id)
-            if cs is not None and cs.killed_at is not None:
-                raise ValueError(f"Cannot activate a killed session (killed_at={cs.killed_at})")
-            now = datetime.now(UTC)
-            uow.session_repo.update_session(session_id, status=SessionStatus.ACTIVE, started_at=now, updated_at=now)
-            uow.commit()
-            session = uow.session_repo.get_session(session_id)
-            if session is None:
-                raise ValueError(f"Session not found after activation: {session_id}")
-            return SessionLifecycleResult(session=session)
-
-    def complete_session(self, session_id: UUID) -> SessionLifecycleResult:
-        with self.session_scope() as db:
-            uow = self._uow_factory(db)
-            uow.session_repo.update_session(
-                session_id,
-                status=SessionStatus.COMPLETED,
-                active_cycle_id=None,
-                updated_at=datetime.now(UTC),
-            )
-            uow.commit()
-            session = uow.session_repo.get_session(session_id)
-            if session is None:
-                raise ValueError(f"Session not found after completion: {session_id}")
-            return SessionLifecycleResult(session=session)
-
-    def abort_session(
-        self,
-        session_id: UUID,
-        *,
-        reason: str = "Session aborted",
-        abort_reason: AbortReason = AbortReason.OPERATOR_REQUEST,
-    ) -> SessionLifecycleResult:
-        with self.session_scope() as db:
-            uow = self._uow_factory(db)
-            uow.session_repo.update_session(
-                session_id,
-                status=SessionStatus.ABORTED,
-                abort_reason=abort_reason,
-                abort_details=reason,
-                active_cycle_id=None,
-                updated_at=datetime.now(UTC),
-            )
-            uow.commit()
-            session = uow.session_repo.get_session(session_id)
-            if session is None:
-                raise ValueError(f"Session not found after abort: {session_id}")
-            return SessionLifecycleResult(session=session)
-
-    def kill(self, session_id: UUID, reason: str = "Kill switch triggered") -> KillResult:
-        return self._trigger_kill(KillSwitchScope.SESSION_ABORT, session_id=session_id, reason=reason)
-
-    def kill_all(self, reason: str = "System halt") -> KillResult:
-        return self._trigger_kill(KillSwitchScope.SYSTEM_HALT, reason=reason)
-
-    def _trigger_kill(
-        self,
-        scope: KillSwitchScope,
-        *,
-        session_id: UUID | None = None,
-        reason: str = "Kill switch triggered",
-    ) -> KillResult:
-        with self.session_scope() as db:
-            uow = self._uow_factory(db)
-
-            if scope == KillSwitchScope.SESSION_ABORT:
-                if session_id is None:
-                    raise ValueError("session_id required for session_abort")
-                uow.session_repo.update_session(
-                    session_id,
-                    status=SessionStatus.ABORTED,
-                    abort_reason=AbortReason.KILL_SWITCH,
-                    abort_details=reason,
-                    active_cycle_id=None,
-                    updated_at=datetime.now(UTC),
-                )
-                denied = uow.approval_repo.deny_all_pending(session_id)
-                uow.event_repo.append(
-                    session_id,
-                    EventKind.SESSION_ABORTED,
-                    {"reason": reason, "tickets_denied": denied},
-                    state_bearing=True,
-                )
-                uow.commit()
-                return KillResult(
-                    scope=KillSwitchScope.SESSION_ABORT,
-                    session_id=session_id,
-                    tickets_denied=denied,
-                )
-
-            if scope == KillSwitchScope.SYSTEM_HALT:
-                sessions = uow.session_repo.list_sessions(statuses=[SessionStatus.ACTIVE, SessionStatus.CREATED])
-                denied_total = 0
-                for cs in sessions:
-                    uow.session_repo.update_session(
-                        cs.id,
-                        status=SessionStatus.ABORTED,
-                        abort_reason=AbortReason.KILL_SWITCH,
-                        abort_details=reason,
-                        active_cycle_id=None,
-                        updated_at=datetime.now(UTC),
-                    )
-                    denied_total += uow.approval_repo.deny_all_pending(cs.id)
-                    uow.event_repo.append(
-                        cs.id,
-                        EventKind.KILL_SWITCH_TRIGGERED,
-                        {"scope": "system_halt", "reason": reason},
-                        state_bearing=True,
-                    )
-                uow.commit()
-                return KillResult(
-                    scope=KillSwitchScope.SYSTEM_HALT,
-                    sessions_aborted=len(sessions),
-                    tickets_denied=denied_total,
-                )
-
-            raise ValueError(f"Unsupported kill scope for sync API: {scope}")
 
 
 class _SyncGatewayBase:
